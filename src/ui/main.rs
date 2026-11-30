@@ -677,8 +677,12 @@ fn caption_button(ui: &mut egui::Ui, kind: u8) -> egui::Response {
     let st = Stroke::new(1.3, TEXT);
     let p = ui.painter();
     match kind {
-        0 => p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], st),
-        1 => p.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(10.0)), 1.0, st),
+        0 => {
+            p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], st);
+        }
+        1 => {
+            p.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(10.0)), 1.0, st);
+        }
         _ => {
             p.line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], st);
             p.line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(5.0, -5.0)], st);
