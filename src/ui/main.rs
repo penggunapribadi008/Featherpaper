@@ -1,0 +1,583 @@
+// Featherpaper UI: library wallpaper, pengaturan, dan kontrol engine.
+//
+// UI ini hanya mengatur konfigurasi lalu menjalankan featherpaper.exe (engine) di latar
+// belakang. Menutup UI tidak menghentikan wallpaper; pakai tombol "Hentikan".
+// Konfigurasi disimpan di %APPDATA%\Featherpaper\config.json.
+#![windows_subsystem = "windows"]
+
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{BOOL, LPARAM, RECT, TRUE};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Featherpaper";
+const ICON_PNG: &[u8] = include_bytes!("../../assets/icon-256.png");
+
+// Palet "Warm Sunset Mica"
+const CORAL: Color32 = Color32::from_rgb(0xF0, 0x6A, 0x78);
+const PEACH: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x8A);
+const BG: Color32 = Color32::from_rgb(0x15, 0x13, 0x14);
+const SIDEBAR: Color32 = Color32::from_rgb(0x1A, 0x17, 0x19);
+const CARD: Color32 = Color32::from_rgb(0x28, 0x22, 0x26);
+const BORDER: Color32 = Color32::from_rgb(0x4A, 0x39, 0x3B);
+const TEXT: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xF5);
+const MUTED: Color32 = Color32::from_rgb(0xC5, 0xB4, 0xB8);
+
+// ---------------------------------------------------------------------------
+// Konfigurasi
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Item {
+    path: String,
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct Config {
+    library: Vec<Item>,
+    /// Wallpaper terpilih untuk tiap monitor (urut kiri ke kanan). None = kosong.
+    assigned: Vec<Option<String>>,
+    pause_all: bool,
+    free_on_pause: bool,
+    autostart: bool,
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Featherpaper").join("config.json")
+}
+
+fn load_config() -> Config {
+    std::fs::read_to_string(config_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_config(cfg: &Config) {
+    let p = config_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(t) = serde_json::to_string_pretty(cfg) {
+        let _ = std::fs::write(p, t);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sistem: monitor, engine, autostart
+// ---------------------------------------------------------------------------
+
+unsafe extern "system" fn count_cb(_m: HMONITOR, _dc: HDC, _rc: *mut RECT, lparam: LPARAM) -> BOOL {
+    *(lparam.0 as *mut usize) += 1;
+    TRUE
+}
+
+fn monitor_count() -> usize {
+    let mut n: usize = 0;
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(count_cb),
+            LPARAM(&mut n as *mut usize as isize),
+        );
+    }
+    n.max(1)
+}
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default()
+}
+
+fn stop_engine() {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "featherpaper.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn engine_running() -> bool {
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq featherpaper.exe", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("featherpaper.exe"))
+        .unwrap_or(false)
+}
+
+/// Jalankan engine sesuai konfigurasi. Ok(true) = jalan, Ok(false) = belum ada wallpaper dipilih.
+fn start_engine(cfg: &Config, n_mon: usize) -> Result<bool, String> {
+    let videos: Vec<String> = (0..n_mon)
+        .map(|i| {
+            cfg.assigned
+                .get(i)
+                .cloned()
+                .flatten()
+                .filter(|p| std::path::Path::new(p).exists())
+                .unwrap_or_else(|| "-".to_string())
+        })
+        .collect();
+    if videos.iter().all(|v| v == "-") {
+        return Ok(false);
+    }
+    let mut cmd = Command::new(exe_dir().join("featherpaper.exe"));
+    cmd.args(&videos);
+    if cfg.pause_all {
+        cmd.arg("--pause-all");
+    }
+    if cfg.free_on_pause {
+        cmd.arg("--free-on-pause");
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| true)
+        .map_err(|e| format!("gagal menjalankan engine: {e}"))
+}
+
+fn set_autostart(on: bool) -> std::io::Result<()> {
+    use winreg::{enums::*, RegKey};
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu.create_subkey(RUN_KEY)?;
+    if on {
+        let exe = std::env::current_exe()?;
+        key.set_value(RUN_VALUE, &format!("\"{}\" --autostart", exe.display()))
+    } else {
+        match key.delete_value(RUN_VALUE) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Aplikasi
+// ---------------------------------------------------------------------------
+
+#[derive(PartialEq, Clone, Copy)]
+enum Page {
+    Library,
+    Displays,
+    Settings,
+}
+
+struct App {
+    cfg: Config,
+    n_mon: usize,
+    page: Page,
+    running: bool,
+    msg: String,
+    icon: egui::TextureHandle,
+}
+
+fn decode_icon() -> (Vec<u8>, usize, usize) {
+    let img = image::load_from_memory(ICON_PNG).expect("ikon rusak").to_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    (img.into_raw(), w, h)
+}
+
+fn setup_style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BG;
+    v.window_fill = CARD;
+    v.extreme_bg_color = Color32::from_rgb(0x10, 0x0D, 0x0F);
+    v.override_text_color = Some(TEXT);
+    v.selection.bg_fill = CORAL;
+    v.selection.stroke = Stroke::new(1.0, TEXT);
+    v.hyperlink_color = PEACH;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x33, 0x2B, 0x2F);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x4A, 0x2F, 0x35);
+    v.widgets.active.weak_bg_fill = CORAL;
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = Vec2::new(10.0, 10.0);
+        s.spacing.button_padding = Vec2::new(12.0, 6.0);
+    });
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        setup_style(&cc.egui_ctx);
+        let (rgba, w, h) = decode_icon();
+        let icon = cc.egui_ctx.load_texture(
+            "icon",
+            egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba),
+            egui::TextureOptions::LINEAR,
+        );
+        let n_mon = monitor_count();
+        let mut cfg = load_config();
+        cfg.assigned.resize(n_mon.max(cfg.assigned.len()), None);
+        App {
+            cfg,
+            n_mon,
+            page: Page::Library,
+            running: engine_running(),
+            msg: String::new(),
+            icon,
+        }
+    }
+
+    fn save(&self) {
+        save_config(&self.cfg);
+    }
+
+    fn add_path(&mut self, path: PathBuf) {
+        let p = path.to_string_lossy().to_string();
+        if self.cfg.library.iter().any(|i| i.path == p) {
+            return;
+        }
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| p.clone());
+        self.cfg.library.push(Item { path: p, name });
+        self.save();
+    }
+
+    fn apply(&mut self) {
+        stop_engine();
+        std::thread::sleep(Duration::from_millis(400));
+        match start_engine(&self.cfg, self.n_mon) {
+            Ok(true) => {
+                self.running = true;
+                self.msg = "Wallpaper diterapkan.".into();
+            }
+            Ok(false) => {
+                self.running = false;
+                self.msg = "Belum ada wallpaper yang dipilih untuk monitor mana pun.".into();
+            }
+            Err(e) => {
+                self.running = false;
+                self.msg = e;
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        stop_engine();
+        self.running = false;
+        self.msg = "Wallpaper dihentikan.".into();
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                self.icon.id(),
+                Vec2::splat(30.0),
+            )));
+            ui.label(RichText::new("Featherpaper").size(18.0).strong());
+        });
+        ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(MUTED));
+        ui.add_space(16.0);
+        for (page, label) in [
+            (Page::Library, "Library"),
+            (Page::Displays, "Displays"),
+            (Page::Settings, "Settings"),
+        ] {
+            let selected = self.page == page;
+            let btn = egui::Button::new(RichText::new(label).size(15.0))
+                .fill(if selected { Color32::from_rgb(0x4A, 0x2A, 0x31) } else { Color32::TRANSPARENT })
+                .min_size(Vec2::new(ui.available_width(), 34.0));
+            if ui.add(btn).clicked() {
+                self.page = page;
+            }
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    rect.center(),
+                    4.0,
+                    if self.running { CORAL } else { Color32::from_rgb(0x7E, 0x71, 0x76) },
+                );
+                ui.label(if self.running { "Engine aktif" } else { "Engine berhenti" });
+            });
+        });
+    }
+
+    fn action_bar(&mut self, ui: &mut egui::Ui, title: &str, subtitle: &str) {
+        let mut do_apply = false;
+        let mut do_stop = false;
+        let mut do_add = false;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).size(24.0).strong());
+                ui.label(RichText::new(subtitle).color(MUTED));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(RichText::new("Terapkan").color(Color32::WHITE).strong()).fill(CORAL)).clicked() {
+                    do_apply = true;
+                }
+                if ui.button("Hentikan").clicked() {
+                    do_stop = true;
+                }
+                if self.page == Page::Library && ui.button("+ Tambah wallpaper").clicked() {
+                    do_add = true;
+                }
+            });
+        });
+        if !self.msg.is_empty() {
+            ui.label(RichText::new(self.msg.clone()).color(PEACH));
+        }
+        if do_apply {
+            self.apply();
+        }
+        if do_stop {
+            self.stop();
+        }
+        if do_add {
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter(
+                    "Video, GIF, gambar",
+                    &["mp4", "webm", "mkv", "mov", "avi", "gif", "jpg", "jpeg", "png", "bmp", "webp"],
+                )
+                .pick_files()
+            {
+                for f in files {
+                    self.add_path(f);
+                }
+            }
+        }
+    }
+
+    fn library_page(&mut self, ui: &mut egui::Ui) {
+        self.action_bar(ui, "Wallpaper Library", "Seret file video/GIF/gambar ke sini atau klik Tambah.");
+        ui.separator();
+
+        if self.cfg.library.is_empty() {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Library masih kosong").size(18.0));
+                ui.label(RichText::new("Seret file mp4 / webm / gif ke jendela ini.").color(MUTED));
+            });
+            return;
+        }
+
+        let n = self.n_mon;
+        let assigned = self.cfg.assigned.clone();
+        let items = self.cfg.library.clone();
+        let mut remove: Option<usize> = None;
+        let mut assign: Option<(usize, Option<usize>)> = None; // (item, monitor; None = semua)
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (idx, item) in items.iter().enumerate() {
+                    let active = assigned.iter().any(|a| a.as_deref() == Some(item.path.as_str()));
+                    egui::Frame::none()
+                        .fill(CARD)
+                        .stroke(Stroke::new(if active { 1.5 } else { 1.0 }, if active { CORAL } else { BORDER }))
+                        .rounding(12.0)
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.set_width(210.0);
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(210.0, 110.0), egui::Sense::hover());
+                            let hue = item.name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+                            let c1 = Color32::from_rgb(120 + (hue % 100) as u8, 60 + (hue / 7 % 60) as u8, 80 + (hue / 13 % 70) as u8);
+                            ui.painter().rect_filled(rect, 8.0, c1);
+                            let ext = std::path::Path::new(&item.path)
+                                .extension()
+                                .map(|e| e.to_string_lossy().to_uppercase())
+                                .unwrap_or_default();
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                ext,
+                                egui::FontId::proportional(20.0),
+                                Color32::from_white_alpha(200),
+                            );
+                            let mut name = item.name.clone();
+                            if name.chars().count() > 26 {
+                                name = name.chars().take(24).collect::<String>() + "..";
+                            }
+                            ui.label(RichText::new(name).strong());
+                            ui.horizontal_wrapped(|ui| {
+                                for m in 0..n {
+                                    let on = assigned.get(m).and_then(|a| a.as_deref()) == Some(item.path.as_str());
+                                    if ui.selectable_label(on, format!("D{}", m + 1)).clicked() {
+                                        assign = Some((idx, Some(m)));
+                                    }
+                                }
+                                if n > 1 && ui.small_button("Semua").clicked() {
+                                    assign = Some((idx, None));
+                                }
+                                if ui.small_button("Hapus").clicked() {
+                                    remove = Some(idx);
+                                }
+                            });
+                        });
+                }
+            });
+        });
+
+        if let Some((idx, m)) = assign {
+            let path = self.cfg.library[idx].path.clone();
+            self.cfg.assigned.resize(n.max(self.cfg.assigned.len()), None);
+            match m {
+                Some(m) => self.cfg.assigned[m] = Some(path),
+                None => {
+                    for slot in self.cfg.assigned.iter_mut().take(n) {
+                        *slot = Some(path.clone());
+                    }
+                }
+            }
+            self.save();
+        }
+        if let Some(idx) = remove {
+            let path = self.cfg.library.remove(idx).path;
+            for slot in self.cfg.assigned.iter_mut() {
+                if slot.as_deref() == Some(path.as_str()) {
+                    *slot = None;
+                }
+            }
+            self.save();
+        }
+    }
+
+    fn displays_page(&mut self, ui: &mut egui::Ui) {
+        self.action_bar(ui, "Displays", "Pilih wallpaper untuk tiap monitor (urut dari kiri ke kanan).");
+        ui.separator();
+        let lib: Vec<(String, String)> = self.cfg.library.iter().map(|i| (i.path.clone(), i.name.clone())).collect();
+        let n_mon = self.n_mon;
+        if self.cfg.assigned.len() < n_mon {
+            self.cfg.assigned.resize(n_mon, None);
+        }
+        // Nama wallpaper aktif tiap monitor, dihitung dulu supaya tidak bentrok dengan borrow di bawah.
+        let current_names: Vec<String> = (0..n_mon)
+            .map(|m| match self.cfg.assigned[m].as_deref() {
+                Some(p) => lib.iter().find(|(lp, _)| lp == p).map(|(_, n)| n.clone()).unwrap_or_else(|| "(file hilang)".into()),
+                None => "Kosong".into(),
+            })
+            .collect();
+        let assigned = &mut self.cfg.assigned;
+        let mut changed = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for m in 0..n_mon {
+                egui::Frame::none()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .rounding(12.0)
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(format!("Monitor {}", m + 1)).size(17.0).strong());
+                        ui.label(RichText::new(format!("Sekarang: {}", current_names[m])).color(MUTED));
+                        ui.add_space(4.0);
+                        let slot = &mut assigned[m];
+                        if ui.selectable_value(slot, None, "Kosong (tanpa wallpaper)").changed() {
+                            changed = true;
+                        }
+                        for (path, name) in &lib {
+                            if ui.selectable_value(slot, Some(path.clone()), name.as_str()).changed() {
+                                changed = true;
+                            }
+                        }
+                    });
+            }
+        });
+        if changed {
+            self.save();
+        }
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        self.action_bar(ui, "Settings", "Pengaturan engine. Klik Terapkan agar pengaturan engine berlaku.");
+        ui.separator();
+        let mut changed = false;
+        setting_card(ui, |ui| {
+            changed |= ui.checkbox(&mut self.cfg.pause_all, "Pause semua monitor kalau ada jendela fullscreen").changed();
+            ui.label(RichText::new("Matikan untuk pause hanya monitor yang tertutup (default).").small().color(MUTED));
+        });
+        setting_card(ui, |ui| {
+            changed |= ui.checkbox(&mut self.cfg.free_on_pause, "Hemat RAM: tutup pemutar saat pause lama (> 10 detik)").changed();
+            ui.label(RichText::new("RAM kembali bebas saat main game. Konsekuensi: jeda ~1 detik dan video mulai dari awal saat lanjut.").small().color(MUTED));
+        });
+        setting_card(ui, |ui| {
+            if ui.checkbox(&mut self.cfg.autostart, "Jalan otomatis saat Windows start").changed() {
+                changed = true;
+                if let Err(e) = set_autostart(self.cfg.autostart) {
+                    self.msg = format!("Gagal mengatur autostart: {e}");
+                    self.cfg.autostart = !self.cfg.autostart;
+                }
+            }
+            ui.label(RichText::new("Wallpaper langsung diputar tanpa membuka jendela ini.").small().color(MUTED));
+        });
+        if changed {
+            self.save();
+        }
+    }
+}
+
+fn setting_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .rounding(12.0)
+        .inner_margin(12.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Seret-lepas file ke jendela = tambah ke library.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        for p in dropped {
+            self.add_path(p);
+        }
+
+        egui::SidePanel::left("nav")
+            .exact_width(190.0)
+            .frame(egui::Frame::none().fill(SIDEBAR).inner_margin(12.0))
+            .show(ctx, |ui| self.sidebar(ui));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG).inner_margin(24.0))
+            .show(ctx, |ui| match self.page {
+                Page::Library => self.library_page(ui),
+                Page::Displays => self.displays_page(ui),
+                Page::Settings => self.settings_page(ui),
+            });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    // Mode autostart: jalankan engine dengan konfigurasi terakhir lalu keluar (tanpa jendela).
+    if std::env::args().any(|a| a == "--autostart") {
+        let cfg = load_config();
+        let _ = start_engine(&cfg, monitor_count());
+        return Ok(());
+    }
+
+    let (rgba, w, h) = decode_icon();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Featherpaper")
+            .with_inner_size([1000.0, 660.0])
+            .with_min_inner_size([760.0, 480.0])
+            .with_icon(egui::IconData { rgba, width: w as u32, height: h as u32 }),
+        ..Default::default()
+    };
+    eframe::run_native("Featherpaper", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}

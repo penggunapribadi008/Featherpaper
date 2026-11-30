@@ -45,16 +45,25 @@ jobs:
             --pattern "mpv-x86_64-2*.7z" --dir mpv-dl
           7z x mpv-dl/*.7z -ompv-dl/out -y
 
-      - name: Kemas
+      - name: Siapkan folder instalasi
         shell: bash
         run: |
-          mkdir -p dist/Featherpaper
-          cp target/release/featherpaper.exe dist/Featherpaper/
-          cp mpv-dl/out/mpv.exe dist/Featherpaper/
-          cp mpv-dl/out/*.dll dist/Featherpaper/ 2>/dev/null || true
-          cp README.md dist/Featherpaper/
-          cd dist
-          7z a -tzip "../Featherpaper-${TAG}-win-x64.zip" Featherpaper
+          mkdir -p stage
+          cp target/release/featherpaper.exe stage/
+          cp target/release/featherpaper-ui.exe stage/
+          cp mpv-dl/out/mpv.exe stage/
+          cp mpv-dl/out/*.dll stage/ 2>/dev/null || true
+          cp README.md stage/
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$env:VERSION" installer\featherpaper.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC gagal" }
 
       - name: Buat pre-release
         uses: softprops/action-gh-release@v2
@@ -63,16 +72,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Featherpaper ${{ env.TAG }}
           prerelease: true
-          files: Featherpaper-${{ env.TAG }}-win-x64.zip
+          files: output/Featherpaper-Setup-${{ env.VERSION }}.exe
           body: |
-            Prototipe awal (beta). Belum stabil.
+            Prototipe (beta). Belum stabil.
 
-            **Cara pakai**
-            1. Ekstrak zip.
-            2. Seret file video (mp4/webm) ke `featherpaper.exe`, atau jalankan:
-               `featherpaper.exe C:\path\video.mp4`
-            3. Ctrl+C di jendela console untuk keluar.
-
-            Opsi: `--pause-all` untuk pause semua monitor saat ada fullscreen; `--free-on-pause` untuk menutup mpv (membebaskan RAM) saat pause lama.
+            **Cara pasang**
+            1. Unduh `Featherpaper-Setup-*.exe` lalu jalankan.
+            2. Folder default: `C:\Program Files (x86)\Featherpaper` (butuh izin administrator).
+            3. Buka Featherpaper, tambah wallpaper, pilih per monitor, klik Terapkan.
 
             Berisi `mpv.exe` (build dari shinchiro/mpv-winbuild-cmake) untuk memutar video.

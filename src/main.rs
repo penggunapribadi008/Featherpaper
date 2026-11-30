@@ -1,4 +1,4 @@
-// Featherpaper prototype 0.0.2
+// Featherpaper engine 0.1.0
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
@@ -7,12 +7,16 @@
 //      (fullscreen exclusive dan borderless diperlakukan sama).
 //
 // Pemakaian:
-//   featherpaper.exe C:\path\video.mp4 [--pause-all] [--free-on-pause] [--mpv C:\path\mpv.exe]
+//   featherpaper.exe <wallpaper-monitor-1> [<wallpaper-monitor-2> ...] [--pause-all] [--free-on-pause] [--mpv C:\path\mpv.exe]
+//   Satu file untuk satu monitor (urut dari kiri ke kanan). "-" = monitor itu dikosongkan.
+//   Kalau file lebih sedikit dari monitor, file terakhir dipakai untuk sisanya.
+//   Biasanya dijalankan oleh featherpaper-ui.exe, bukan manual.
 //
 // Catatan: mpv.exe dicari di folder yang sama dengan featherpaper.exe, lalu di PATH.
 
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +26,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
@@ -47,6 +52,29 @@ const FREE_AFTER: Duration = Duration::from_secs(10);
 static DIRTY: AtomicBool = AtomicBool::new(true);
 static QUIT: AtomicBool = AtomicBool::new(false);
 
+/// Job Object: semua proses mpv ikut mati kalau featherpaper.exe berhenti (termasuk di-kill paksa).
+unsafe fn make_job() -> Option<HANDLE> {
+    let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(
+        job,
+        JobObjectExtendedLimitInformation,
+        &info as *const _ as *const core::ffi::c_void,
+        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+    )
+    .ok()?;
+    Some(job) // handle sengaja tidak ditutup selama program hidup
+}
+
+fn assign_job(job: Option<HANDLE>, child: &Child) {
+    if let Some(j) = job {
+        unsafe {
+            let _ = AssignProcessToJobObject(j, HANDLE(child.as_raw_handle() as _));
+        }
+    }
+}
+
 /// Cetak pesan error lalu tunggu Enter, supaya jendela console tidak langsung menutup
 /// (penting kalau exe dibuka dengan klik ganda).
 fn fail(msg: &str) {
@@ -64,6 +92,7 @@ fn fail(msg: &str) {
 struct Wall {
     index: usize,
     hwnd: HWND,
+    video: String,
     /// None = proses mpv sedang ditutup (mode --free-on-pause) untuk membebaskan RAM.
     child: Option<Child>,
     pipe: String,
@@ -105,6 +134,7 @@ fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str) -> std::io::Res
             "--sid=no",
             "--cache=no",
             "--loop-file=inf",
+            "--image-display-duration=inf", // gambar diam tetap tampil
             "--no-audio",
             "--hwdec=auto-safe",
             "--panscan=1.0", // mode "fill": isi penuh, sisi berlebih dipotong
@@ -301,7 +331,7 @@ unsafe extern "system" fn on_event(
 // ---------------------------------------------------------------------------
 
 fn main() {
-    let mut video: Option<String> = None;
+    let mut videos: Vec<String> = Vec::new();
     let mut pause_all = false;
     let mut free_on_pause = false;
     let mut mpv_arg: Option<String> = None;
@@ -312,14 +342,14 @@ fn main() {
             "--pause-all" => pause_all = true,
             "--free-on-pause" => free_on_pause = true,
             "--mpv" => mpv_arg = args.next(),
-            _ => video = Some(a),
+            _ => videos.push(a),
         }
     }
 
-    let Some(video) = video else {
-        fail("Pemakaian: featherpaper.exe <video> [--pause-all] [--free-on-pause] [--mpv <path ke mpv.exe>]\n\nTips: seret file video (mp4/webm) ke featherpaper.exe.");
+    if videos.is_empty() {
+        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
         return;
-    };
+    }
 
     // Cari mpv.exe: argumen --mpv, lalu folder exe ini, lalu PATH.
     let mpv: PathBuf = match mpv_arg {
@@ -343,6 +373,7 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
+        let job = make_job();
         monitors = list_monitors();
         if monitors.is_empty() {
             fail("Tidak ada monitor terdeteksi.");
@@ -365,6 +396,11 @@ fn main() {
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
 
         for (i, m) in monitors.iter().enumerate() {
+            let video = videos[i.min(videos.len() - 1)].clone();
+            if video == "-" {
+                println!("[Monitor {}] dikosongkan", i + 1);
+                continue;
+            }
             let hwnd = match CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("FeatherpaperWall"),
@@ -389,6 +425,7 @@ fn main() {
             let pipe = format!(r"\\.\pipe\featherpaper-{}", i);
             match spawn_mpv(&mpv, &video, hwnd, &pipe) {
                 Ok(child) => {
+                    assign_job(job, &child);
                     println!(
                         "[Monitor {}] {}x{} -> mpv jalan (pid {})",
                         i + 1,
@@ -396,7 +433,7 @@ fn main() {
                         m.bottom - m.top,
                         child.id()
                     );
-                    walls.push(Wall { index: i, hwnd, child: Some(child), pipe, paused: false, paused_since: None });
+                    walls.push(Wall { index: i, hwnd, video, child: Some(child), pipe, paused: false, paused_since: None });
                 }
                 Err(e) => {
                     eprintln!("[Monitor {}] gagal menjalankan mpv ({}): {e}", i + 1, mpv.display());
@@ -477,8 +514,9 @@ fn main() {
                 // Proses mpv sedang ditutup: jalankan lagi begitu tidak ada lagi yang menutupi.
                 if wall.child.is_none() {
                     if !want_pause {
-                        match spawn_mpv(&mpv, &video, wall.hwnd, &wall.pipe) {
+                        match spawn_mpv(&mpv, &wall.video, wall.hwnd, &wall.pipe) {
                             Ok(child) => {
+                                assign_job(job, &child);
                                 wall.child = Some(child);
                                 wall.paused = false;
                                 wall.paused_since = None;

@@ -4,28 +4,31 @@ Live wallpaper untuk Windows yang dibuat seringan mungkin.
 
 **Status: prototipe (beta).**
 
+## Pasang
+
+Unduh `Featherpaper-Setup-<versi>.exe` dari halaman Releases lalu jalankan. Default terpasang di
+`C:\Program Files (x86)\Featherpaper`. Uninstall lewat Settings > Apps seperti biasa.
+
 ## Pakai
 
-Seret file video (mp4/webm) ke `featherpaper.exe`, atau jalankan:
+1. Buka **Featherpaper** dari Start Menu.
+2. Seret file video/GIF/gambar ke jendela (atau klik *+ Tambah wallpaper*).
+3. Di kartu wallpaper, klik **D1 / D2** untuk memilih monitornya (urut dari kiri ke kanan), lalu **Terapkan**.
+4. Menutup jendela tidak menghentikan wallpaper. Klik **Hentikan** untuk mematikannya.
 
-```
-featherpaper.exe C:\path\video.mp4
-```
+Pengaturan (halaman Settings):
+- Pause semua monitor saat ada fullscreen (default: hanya monitor yang tertutup).
+- Hemat RAM: tutup pemutar saat pause lebih dari 10 detik.
+- Jalan otomatis saat Windows start.
 
-Opsi:
-- `--pause-all` : pause semua monitor kalau ada jendela fullscreen (default: pause per monitor)
-- `--free-on-pause` : tutup proses mpv kalau pause lebih dari 10 detik (RAM dibebaskan, ~70 MB per monitor), dijalankan lagi saat resume. Konsekuensi: jeda sekitar sedetik dan video mulai dari awal.
-- `--mpv <path>` : pakai mpv.exe dari lokasi lain
-
-Tekan Ctrl+C di jendela console untuk keluar.
+Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.
 
 ## Cara kerja
 
-- Satu jendela wallpaper per monitor, ditempel di belakang ikon desktop.
-- Video diputar loop oleh mpv dengan hardware decoding.
-- Wallpaper pause otomatis kalau ada jendela yang menutupi seluruh monitor (fullscreen / borderless).
+- `featherpaper.exe` (engine): satu jendela wallpaper per monitor, ditempel di belakang ikon desktop; video diputar loop oleh mpv dengan hardware decoding; pause otomatis saat ada jendela yang menutupi seluruh monitor. Proses mpv ikut berhenti kalau engine berhenti (Job Object).
+- `featherpaper-ui.exe` (aplikasi): library dan pengaturan. Hanya mengatur konfigurasi lalu menjalankan engine.
 
 ## Build
 
-Dibuat otomatis oleh GitHub Actions (`.github/workflows/release.yml`) saat tag `beta-v*` di-push.
+Otomatis oleh GitHub Actions (`.github/workflows/release.yml`) saat tag `beta-v*` di-push atau lewat Run workflow. Hasilnya installer `.exe` (Inno Setup, skrip di `installer/`).
 Build lokal: `cargo build --release`.
