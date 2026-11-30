@@ -14,7 +14,7 @@ Unduh `Featherpaper-Setup-<versi>.exe` dari halaman Releases lalu jalankan. Defa
 1. Buka **Featherpaper** dari Start Menu.
 2. Seret file video/GIF/gambar ke jendela (atau klik *+ Tambah wallpaper*).
 3. Di kartu wallpaper, klik **D1 / D2** untuk memilih monitornya (urut dari kiri ke kanan), lalu **Terapkan**.
-4. Menutup jendela tidak menghentikan wallpaper. Klik **Hentikan** untuk mematikannya.
+4. Menutup jendela tidak menghentikan wallpaper. Klik **Hentikan** untuk mematikannya, atau klik kanan ikon Featherpaper di tray (pojok kanan bawah) lalu pilih Keluar. Menu tray juga punya Pause wallpaper dan Buka Featherpaper.
 
 Pengaturan (halaman Settings):
 - Pause semua monitor saat ada fullscreen (default: hanya monitor yang tertutup).

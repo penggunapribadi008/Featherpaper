@@ -6,7 +6,8 @@
 #![windows_subsystem = "windows"]
 
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -102,7 +103,20 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Hentikan engine: minta berhenti dengan rapi dulu (ikon tray ikut hilang), paksa kalau perlu.
 fn stop_engine() {
+    let _ = Command::new("taskkill")
+        .args(["/IM", "featherpaper.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    for _ in 0..10 {
+        if !engine_running() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _ = Command::new("taskkill")
         .args(["/F", "/IM", "featherpaper.exe"])
         .creation_flags(CREATE_NO_WINDOW)
@@ -168,6 +182,69 @@ fn set_autostart(on: bool) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// Thumbnail (frame pertama diambil lewat mpv, disimpan kecil di %APPDATA%)
+// ---------------------------------------------------------------------------
+
+fn thumbs_dir() -> PathBuf {
+    config_path().parent().map(|d| d.join("thumbs")).unwrap_or_default()
+}
+
+fn thumb_path(item_path: &str) -> PathBuf {
+    let h = item_path
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |a, b| (a ^ b as u64).wrapping_mul(0x100000001b3));
+    thumbs_dir().join(format!("{h:016x}.png"))
+}
+
+/// Ambil satu frame dengan mpv, kecilkan ke 320x180, simpan sebagai PNG.
+fn make_thumb(item_path: &str) {
+    let out = thumb_path(item_path);
+    if out.exists() {
+        return;
+    }
+    let tmp = thumbs_dir().join(format!("tmp_{}", out.file_stem().unwrap_or_default().to_string_lossy()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let _ = Command::new(exe_dir().join("mpv.exe"))
+        .args([
+            "--no-config",
+            "--no-audio",
+            "--hwdec=no",
+            "--start=10%",
+            "--frames=1",
+            "--vo=image",
+            "--vo-image-format=png",
+            "--really-quiet",
+            "--no-terminal",
+        ])
+        .arg(format!("--vo-image-outdir={}", tmp.display()))
+        .arg(item_path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Ok(bytes) = std::fs::read(tmp.join("00000001.png")) {
+        if let Ok(img) = image::load_from_memory(&bytes) {
+            let _ = img.thumbnail(320, 180).save(&out);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Buat thumbnail untuk daftar file satu per satu di thread latar, lalu minta UI menggambar ulang.
+fn spawn_thumbs(paths: Vec<String>, ctx: egui::Context) {
+    if paths.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for p in paths {
+            make_thumb(&p);
+            ctx.request_repaint();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Aplikasi
 // ---------------------------------------------------------------------------
 
@@ -185,6 +262,9 @@ struct App {
     running: bool,
     msg: String,
     icon: egui::TextureHandle,
+    ctx: egui::Context,
+    /// Cache thumbnail: path wallpaper -> (tekstur, lebar, tinggi).
+    thumbs: HashMap<String, (egui::TextureHandle, f32, f32)>,
 }
 
 fn decode_icon() -> (Vec<u8>, usize, usize) {
@@ -225,6 +305,13 @@ impl App {
         let n_mon = monitor_count();
         let mut cfg = load_config();
         cfg.assigned.resize(n_mon.max(cfg.assigned.len()), None);
+        let missing: Vec<String> = cfg
+            .library
+            .iter()
+            .filter(|i| !thumb_path(&i.path).exists())
+            .map(|i| i.path.clone())
+            .collect();
+        spawn_thumbs(missing, cc.egui_ctx.clone());
         App {
             cfg,
             n_mon,
@@ -232,6 +319,33 @@ impl App {
             running: engine_running(),
             msg: String::new(),
             icon,
+            ctx: cc.egui_ctx.clone(),
+            thumbs: HashMap::new(),
+        }
+    }
+
+    /// Muat thumbnail yang sudah jadi ke tekstur (dipanggil tiap frame; murah kalau sudah ada).
+    fn load_thumbs(&mut self) {
+        for item in &self.cfg.library {
+            if self.thumbs.contains_key(&item.path) {
+                continue;
+            }
+            let tp = thumb_path(&item.path);
+            if !Path::new(&tp).exists() {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&tp) {
+                if let Ok(img) = image::load_from_memory(&bytes) {
+                    let img = img.to_rgba8();
+                    let (w, h) = (img.width() as usize, img.height() as usize);
+                    let tex = self.ctx.load_texture(
+                        format!("thumb-{}", item.path),
+                        egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw()),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.thumbs.insert(item.path.clone(), (tex, w as f32, h as f32));
+                }
+            }
         }
     }
 
@@ -248,8 +362,9 @@ impl App {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| p.clone());
-        self.cfg.library.push(Item { path: p, name });
+        self.cfg.library.push(Item { path: p.clone(), name });
         self.save();
+        spawn_thumbs(vec![p], self.ctx.clone());
     }
 
     fn apply(&mut self) {
@@ -364,6 +479,8 @@ impl App {
             return;
         }
 
+        self.load_thumbs();
+        let thumbs = &self.thumbs;
         let n = self.n_mon;
         let assigned = self.cfg.assigned.clone();
         let items = self.cfg.library.clone();
@@ -381,21 +498,38 @@ impl App {
                         .inner_margin(8.0)
                         .show(ui, |ui| {
                             ui.set_width(210.0);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::new(210.0, 110.0), egui::Sense::hover());
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(210.0, 118.0), egui::Sense::hover());
                             let hue = item.name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
                             let c1 = Color32::from_rgb(120 + (hue % 100) as u8, 60 + (hue / 7 % 60) as u8, 80 + (hue / 13 % 70) as u8);
                             ui.painter().rect_filled(rect, 8.0, c1);
+                            if let Some((tex, tw, th)) = thumbs.get(&item.path) {
+                                // Potong tengah supaya pas 210x118 tanpa gepeng.
+                                let target = 210.0 / 118.0;
+                                let (mut u, mut v) = (1.0f32, 1.0f32);
+                                if tw / th > target {
+                                    u = target * th / tw;
+                                } else {
+                                    v = tw / target / th;
+                                }
+                                let uv = egui::Rect::from_min_max(
+                                    egui::pos2(0.5 - u / 2.0, 0.5 - v / 2.0),
+                                    egui::pos2(0.5 + u / 2.0, 0.5 + v / 2.0),
+                                );
+                                ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+                            }
                             let ext = std::path::Path::new(&item.path)
                                 .extension()
                                 .map(|e| e.to_string_lossy().to_uppercase())
                                 .unwrap_or_default();
-                            ui.painter().text(
-                                rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                ext,
-                                egui::FontId::proportional(20.0),
-                                Color32::from_white_alpha(200),
-                            );
+                            if !thumbs.contains_key(&item.path) {
+                                ui.painter().text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    ext,
+                                    egui::FontId::proportional(20.0),
+                                    Color32::from_white_alpha(200),
+                                );
+                            }
                             let mut name = item.name.clone();
                             if name.chars().count() > 26 {
                                 name = name.chars().take(24).collect::<String>() + "..";
@@ -435,6 +569,8 @@ impl App {
         }
         if let Some(idx) = remove {
             let path = self.cfg.library.remove(idx).path;
+            self.thumbs.remove(&path);
+            let _ = std::fs::remove_file(thumb_path(&path));
             for slot in self.cfg.assigned.iter_mut() {
                 if slot.as_deref() == Some(path.as_str()) {
                     *slot = None;

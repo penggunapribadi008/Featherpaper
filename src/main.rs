@@ -1,4 +1,4 @@
-// Featherpaper engine 0.1.0
+// Featherpaper engine 0.1.1
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
@@ -17,6 +17,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,7 @@ use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
@@ -44,6 +46,7 @@ const IGNORED_CLASSES: &[&str] = &[
     "Shell_SecondaryTrayWnd",
     "FeatherpaperWall",
     "CEF-OSC-WIDGET",
+    "FeatherpaperTray",
 ];
 
 /// Dengan --free-on-pause: berapa lama wallpaper harus pause sebelum proses mpv ditutup.
@@ -51,6 +54,13 @@ const FREE_AFTER: Duration = Duration::from_secs(10);
 
 static DIRTY: AtomicBool = AtomicBool::new(true);
 static QUIT: AtomicBool = AtomicBool::new(false);
+/// Pause manual lewat menu tray.
+static MANUAL_PAUSE: AtomicBool = AtomicBool::new(false);
+
+const WM_TRAY: u32 = WM_APP + 1;
+const TRAY_OPEN: usize = 1;
+const TRAY_PAUSE: usize = 2;
+const TRAY_EXIT: usize = 3;
 
 /// Job Object: semua proses mpv ikut mati kalau featherpaper.exe berhenti (termasuk di-kill paksa).
 unsafe fn make_job() -> Option<HANDLE> {
@@ -72,6 +82,104 @@ fn assign_job(job: Option<HANDLE>, child: &Child) {
         unsafe {
             let _ = AssignProcessToJobObject(j, HANDLE(child.as_raw_handle() as _));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ikon tray (jendela tersembunyi + menu klik kanan)
+// ---------------------------------------------------------------------------
+
+fn open_ui() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let _ = Command::new(dir.join("featherpaper-ui.exe")).spawn();
+        }
+    }
+}
+
+unsafe fn show_tray_menu(hwnd: HWND) {
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let paused = MANUAL_PAUSE.load(Ordering::Relaxed);
+    let _ = AppendMenuW(menu, MF_STRING, TRAY_OPEN, w!("Buka Featherpaper"));
+    let _ = AppendMenuW(
+        menu,
+        if paused { MF_STRING | MF_CHECKED } else { MF_STRING },
+        TRAY_PAUSE,
+        w!("Pause wallpaper"),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, TRAY_EXIT, w!("Keluar"));
+
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(hwnd); // supaya menu tertutup saat klik di luar
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        None,
+    );
+    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+    let _ = DestroyMenu(menu);
+
+    match cmd.0 as usize {
+        TRAY_OPEN => open_ui(),
+        TRAY_PAUSE => {
+            MANUAL_PAUSE.fetch_xor(true, Ordering::SeqCst);
+            DIRTY.store(true, Ordering::Relaxed);
+        }
+        TRAY_EXIT => QUIT.store(true, Ordering::SeqCst),
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            match (lparam.0 as u32) & 0xFFFF {
+                WM_RBUTTONUP => show_tray_menu(hwnd),
+                WM_LBUTTONDBLCLK => open_ui(),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        // taskkill tanpa /F mengirim WM_CLOSE: berhenti dengan rapi (ikon tray ikut hilang).
+        WM_CLOSE => {
+            QUIT.store(true, Ordering::SeqCst);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn tray_add(hwnd: HWND, hinst: HINSTANCE) -> NOTIFYICONDATAW {
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAY;
+    // Ikon aplikasi ditanam sebagai resource nomor 1 (lihat build.rs).
+    nid.hIcon = LoadIconW(hinst, PCWSTR(1usize as *const u16)).unwrap_or_default();
+    let tip: Vec<u16> = "Featherpaper".encode_utf16().collect();
+    nid.szTip[..tip.len()].copy_from_slice(&tip);
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    nid
+}
+
+/// Jalankan ulang engine dengan argumen yang sama (dipakai saat susunan monitor berubah).
+fn restart_self() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe)
+            .args(std::env::args().skip(1))
+            .creation_flags(0x0800_0000) // tanpa jendela console
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
     }
 }
 
@@ -391,6 +499,31 @@ fn main() {
         };
         RegisterClassW(&wc);
 
+        // Jendela tersembunyi untuk ikon tray.
+        let tray_wc = WNDCLASSW {
+            lpfnWndProc: Some(tray_proc),
+            hInstance: hinst,
+            lpszClassName: w!("FeatherpaperTray"),
+            ..Default::default()
+        };
+        RegisterClassW(&tray_wc);
+        let tray_nid = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("FeatherpaperTray"),
+            w!("Featherpaper"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            HWND::default(),
+            HMENU::default(),
+            hinst,
+            None,
+        )
+        .ok()
+        .map(|h| tray_add(h, hinst));
+
         // Koordinat anak WorkerW relatif terhadap pojok kiri-atas desktop virtual.
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -475,6 +608,8 @@ fn main() {
         );
 
         let mut last = Instant::now() - Duration::from_secs(10);
+        let mut changed_count = 0u32;
+        let mut restart = false;
 
         'main: loop {
             // Tidur sampai ada pesan/event, maksimal 2 detik (atau 100 ms kalau ada perubahan tertunda).
@@ -501,15 +636,37 @@ fn main() {
             DIRTY.store(false, Ordering::Relaxed);
             last = Instant::now();
 
-            let covered = scan_covered(&monitors);
+            // Baca ulang ukuran monitor tiap siklus: game exclusive fullscreen yang mengganti
+            // resolusi tetap terdeteksi, dan colok/cabut monitor memicu mulai ulang.
+            let fresh = list_monitors();
+            let same_count = fresh.len() == monitors.len();
+            let same = same_count
+                && fresh.iter().zip(monitors.iter()).all(|(a, b)| {
+                    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+                });
+            let covered = if same_count { scan_covered(&fresh) } else { scan_covered(&monitors) };
             let any_covered = covered.iter().any(|c| c.is_some());
 
+            // Susunan berubah dan tidak sedang tertutup (bukan game): mulai ulang setelah 2 siklus.
+            if !same && !any_covered {
+                changed_count += 1;
+            } else {
+                changed_count = 0;
+            }
+            if changed_count >= 2 {
+                println!("Susunan monitor berubah, memulai ulang...");
+                restart = true;
+                break 'main;
+            }
+            let manual = MANUAL_PAUSE.load(Ordering::Relaxed);
+
             for wall in walls.iter_mut() {
-                let want_pause = if pause_all {
-                    any_covered
-                } else {
-                    covered[wall.index].is_some()
-                };
+                let want_pause = manual
+                    || if pause_all {
+                        any_covered
+                    } else {
+                        covered.get(wall.index).map_or(false, |c| c.is_some())
+                    };
 
                 // Proses mpv sedang ditutup: jalankan lagi begitu tidak ada lagi yang menutupi.
                 if wall.child.is_none() {
@@ -538,9 +695,9 @@ fn main() {
                         let by_ref: Option<&String> = if pause_all {
                             covered.iter().flatten().next()
                         } else {
-                            covered[wall.index].as_ref()
+                            covered.get(wall.index).and_then(|c| c.as_ref())
                         };
-                        let by = by_ref.cloned().unwrap_or_default();
+                        let by = by_ref.cloned().unwrap_or_else(|| "pause manual".into());
                         println!("[Monitor {}] PAUSE  (ditutup: {})", wall.index + 1, by);
                     } else {
                         println!("[Monitor {}] RESUME", wall.index + 1);
@@ -571,6 +728,12 @@ fn main() {
                 let _ = c.wait();
             }
             let _ = DestroyWindow(wall.hwnd);
+        }
+        if let Some(nid) = tray_nid.as_ref() {
+            let _ = Shell_NotifyIconW(NIM_DELETE, nid);
+        }
+        if restart {
+            restart_self();
         }
     }
 }

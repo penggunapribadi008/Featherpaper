@@ -1,8 +1,13 @@
 # Handoff: Featherpaper (live wallpaper Windows yang sangat ringan)
 
-Terakhir diperbarui: 30 Nov 2026. Status: **v0.1.0 ditulis, BELUM dikompilasi/diuji** (disusun tanpa toolchain Windows). Langkah pertama: push, jalankan GitHub Actions, perbaiki error kompilasi kalau ada (kode UI memakai eframe/egui 0.29, rfd 0.15, winreg 0.52, windows 0.58). UI memakai title bar buatan sendiri (minimize/maximize/tutup digambar di egui, `with_decorations(false)`); kalau tepi jendela tidak bisa di-resize, tambahkan ViewportCommand::BeginResize.
+Terakhir diperbarui: 30 Nov 2026. Status: **v0.1.1 ditulis, BELUM dikompilasi/diuji** (disusun tanpa toolchain Windows). Langkah pertama: push, jalankan GitHub Actions, perbaiki error kompilasi kalau ada (kode UI memakai eframe/egui 0.29, rfd 0.15, winreg 0.52, windows 0.58). UI memakai title bar buatan sendiri (minimize/maximize/tutup digambar di egui, `with_decorations(false)`); kalau tepi jendela tidak bisa di-resize, tambahkan ViewportCommand::BeginResize.
 
-## Yang baru di v0.1.0
+## Yang baru di v0.1.1
+- Engine: ikon tray (klik kanan: Buka Featherpaper / Pause wallpaper / Keluar; klik dua kali = buka UI) lewat jendela tersembunyi `FeatherpaperTray`; berhenti rapi saat menerima WM_CLOSE (taskkill tanpa /F). Ukuran monitor dibaca ulang tiap siklus: game exclusive fullscreen yang ganti resolusi kini terdeteksi; colok/cabut monitor atau ganti resolusi permanen (tanpa jendela penutup, 2 siklus berturut-turut) membuat engine memulai ulang dirinya dengan argumen yang sama.
+- UI: thumbnail asli (frame pada 10% video lewat `mpv --vo=image`, disimpan 320x180 di `%APPDATA%\Featherpaper\thumbs`), Hentikan memakai taskkill rapi dulu lalu /F.
+- Sengaja tidak dikerjakan: batas FPS (`--vf=fps` bisa memaksa hardware decoding turun ke software), telemetry CPU/RAM di UI, font Plus Jakarta Sans (tidak ada akses unduh), hotkey global, tab Interactive. UI belum single-instance (tray "Buka" bisa membuka jendela kedua).
+
+## Yang ada di v0.1.0
 - Installer Inno Setup (`installer/featherpaper.iss`), default `{commonpf32}\Featherpaper` = `C:\Program Files (x86)\Featherpaper`, butuh admin. Tugas opsional: ikon desktop, autostart. Hasil rilis hanya `Featherpaper-Setup-<versi>.exe` (tidak ada zip portabel lagi).
 - Dua exe: `featherpaper.exe` (engine, console subsystem, dijalankan UI tanpa jendela) dan `featherpaper-ui.exe` (UI egui native, tema Warm Sunset Mica). Ikon (`assets/featherpaper.ico`, `icon-256.png`) dari desain Stitch, ditanam lewat `build.rs` (winresource).
 - Engine: satu wallpaper per monitor (argumen posisi, `-` = kosong), `--image-display-duration=inf` untuk gambar, Job Object (mpv ikut mati kalau engine di-kill), `--free-on-pause`, opsi mpv dipangkas, log pause memakai monitor yang benar.
