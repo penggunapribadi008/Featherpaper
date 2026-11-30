@@ -823,7 +823,7 @@ fn row_base(ui: &mut egui::Ui, title: &str, desc: &str, right_w: f32) -> Rect {
     let h = (14.0 + gt.size().y + 3.0 + gd.size().y + 14.0).max(58.0);
     let (rect, _) = ui.allocate_exact_size(vec2(wd, h), Sense::hover());
     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, a(BLUSH, 18)));
-    let ty    let ty = rect.top() + 14.0;
+    let ty = rect.top() + 14.0;
     let dy = ty + gt.size().y + 3.0;
     p.galley(pos2(rect.left() + 2.0, ty), gt, TEXT);
     p.galley(pos2(rect.left() + 2.0, dy), gd, MUTED);
