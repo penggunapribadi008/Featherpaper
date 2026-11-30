@@ -1345,7 +1345,9 @@ impl App {
             let c = r.center();
             let st = Stroke::new(1.3, TEXT);
             match kind {
-                0 => p.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], st),
+                0 => {
+                    p.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], st);
+                }
                 1 => {
                     p.rect_stroke(Rect::from_center_size(c, Vec2::splat(10.0)), 1.0, st);
                 }
