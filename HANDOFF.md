@@ -1,6 +1,12 @@
 # Handoff: Featherpaper (live wallpaper Windows yang sangat ringan)
 
-Terakhir diperbarui: 30 Nov 2026. Status: **v0.1.1 ditulis, BELUM dikompilasi/diuji** (disusun tanpa toolchain Windows). Langkah pertama: push, jalankan GitHub Actions, perbaiki error kompilasi kalau ada (kode UI memakai eframe/egui 0.29, rfd 0.15, winreg 0.52, windows 0.58). UI memakai title bar buatan sendiri (minimize/maximize/tutup digambar di egui, `with_decorations(false)`); kalau tepi jendela tidak bisa di-resize, tambahkan ViewportCommand::BeginResize.
+Terakhir diperbarui: 30 Nov 2026. Status: **v0.1.1 sudah berhasil dibuild dan lolos uji dasar di PC pengguna (installer, UI, tray, pause per monitor); v0.1.2 ditulis, belum diuji** (disusun tanpa toolchain Windows). Langkah pertama: push, jalankan GitHub Actions, perbaiki error kompilasi kalau ada (kode UI memakai eframe/egui 0.29, rfd 0.15, winreg 0.52, windows 0.58). UI memakai title bar buatan sendiri (minimize/maximize/tutup digambar di egui, `with_decorations(false)`); kalau tepi jendela tidak bisa di-resize, tambahkan ViewportCommand::BeginResize.
+
+## Yang baru di v0.1.2
+- UI single-instance (mutex `Local\FeatherpaperUiSingleton`; instance kedua memunculkan jendela lama). Jendela tray engine diberi judul `FeatherpaperTray` supaya tidak tertukar saat FindWindow.
+- Engine memasang ulang ikon tray saat Explorer restart (pesan TaskbarCreated).
+- UI: kartu wallpaper menandai "File tidak ditemukan"; Terapkan memperingatkan monitor yang filenya hilang dan membaca ulang jumlah monitor.
+- Sisa: batas FPS, hotkey, tab Interactive, audio, update otomatis, ukur RAM/CPU vs Lively, pemutar in-process pengganti mpv.
 
 ## Yang baru di v0.1.1
 - Engine: ikon tray (klik kanan: Buka Featherpaper / Pause wallpaper / Keluar; klik dua kali = buka UI) lewat jendela tersembunyi `FeatherpaperTray`; berhenti rapi saat menerima WM_CLOSE (taskkill tanpa /F). Ukuran monitor dibaca ulang tiap siklus: game exclusive fullscreen yang ganti resolusi kini terdeteksi; colok/cabut monitor atau ganti resolusi permanen (tanpa jendela penutup, 2 siklus berturut-turut) membuat engine memulai ulang dirinya dengan argumen yang sama.

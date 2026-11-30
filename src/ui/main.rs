@@ -13,8 +13,11 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{BOOL, LPARAM, RECT, TRUE};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, LPARAM, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -368,16 +371,37 @@ impl App {
     }
 
     fn apply(&mut self) {
+        // Baca ulang jumlah monitor (bisa berubah sejak UI dibuka).
+        self.n_mon = monitor_count();
+        if self.cfg.assigned.len() < self.n_mon {
+            self.cfg.assigned.resize(self.n_mon, None);
+        }
+        let missing: Vec<String> = (0..self.n_mon)
+            .filter(|&i| {
+                self.cfg.assigned[i]
+                    .as_deref()
+                    .map_or(false, |p| !Path::new(p).exists())
+            })
+            .map(|i| (i + 1).to_string())
+            .collect();
         stop_engine();
         std::thread::sleep(Duration::from_millis(400));
         match start_engine(&self.cfg, self.n_mon) {
             Ok(true) => {
                 self.running = true;
-                self.msg = "Wallpaper diterapkan.".into();
+                self.msg = if missing.is_empty() {
+                    "Wallpaper diterapkan.".into()
+                } else {
+                    format!("Diterapkan, tapi file untuk Monitor {} tidak ditemukan (dikosongkan).", missing.join(", "))
+                };
             }
             Ok(false) => {
                 self.running = false;
-                self.msg = "Belum ada wallpaper yang dipilih untuk monitor mana pun.".into();
+                self.msg = if missing.is_empty() {
+                    "Belum ada wallpaper yang dipilih untuk monitor mana pun.".into()
+                } else {
+                    format!("File untuk Monitor {} tidak ditemukan. Pilih wallpaper lain.", missing.join(", "))
+                };
             }
             Err(e) => {
                 self.running = false;
@@ -481,6 +505,7 @@ impl App {
 
         self.load_thumbs();
         let thumbs = &self.thumbs;
+        let missing: Vec<bool> = self.cfg.library.iter().map(|i| !Path::new(&i.path).exists()).collect();
         let n = self.n_mon;
         let assigned = self.cfg.assigned.clone();
         let items = self.cfg.library.clone();
@@ -535,6 +560,9 @@ impl App {
                                 name = name.chars().take(24).collect::<String>() + "..";
                             }
                             ui.label(RichText::new(name).strong());
+                            if missing[idx] {
+                                ui.label(RichText::new("File tidak ditemukan").small().color(Color32::from_rgb(0xFF, 0x8A, 0x80)));
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 for m in 0..n {
                                     let on = assigned.get(m).and_then(|a| a.as_deref()) == Some(item.path.as_str());
@@ -759,6 +787,18 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--autostart") {
         let cfg = load_config();
         let _ = start_engine(&cfg, monitor_count());
+        return Ok(());
+    }
+
+    // Satu jendela saja: kalau sudah ada, munculkan yang lama lalu keluar.
+    let _guard = unsafe { CreateMutexW(None, false, w!("Local\\FeatherpaperUiSingleton")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Featherpaper")) {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
         return Ok(());
     }
 

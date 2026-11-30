@@ -1,4 +1,4 @@
-// Featherpaper engine 0.1.1
+// Featherpaper engine 0.1.2
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
@@ -20,7 +20,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
@@ -56,6 +56,8 @@ static DIRTY: AtomicBool = AtomicBool::new(true);
 static QUIT: AtomicBool = AtomicBool::new(false);
 /// Pause manual lewat menu tray.
 static MANUAL_PAUSE: AtomicBool = AtomicBool::new(false);
+/// Id pesan "TaskbarCreated" (dikirim Windows saat Explorer restart; ikon tray harus dipasang lagi).
+static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
 
 const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_OPEN: usize = 1;
@@ -137,6 +139,13 @@ unsafe fn show_tray_menu(hwnd: HWND) {
 }
 
 unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_msg = TASKBAR_MSG.load(Ordering::Relaxed);
+    if taskbar_msg != 0 && msg == taskbar_msg {
+        // Explorer restart: pasang ulang ikon tray.
+        let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap_or_default().into();
+        let _ = tray_add(hwnd, hinst);
+        return LRESULT(0);
+    }
     match msg {
         WM_TRAY => {
             match (lparam.0 as u32) & 0xFFFF {
@@ -507,10 +516,11 @@ fn main() {
             ..Default::default()
         };
         RegisterClassW(&tray_wc);
+        TASKBAR_MSG.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         let tray_nid = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             w!("FeatherpaperTray"),
-            w!("Featherpaper"),
+            w!("FeatherpaperTray"),
             WS_POPUP,
             0,
             0,
