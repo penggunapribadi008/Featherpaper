@@ -1,9 +1,14 @@
 # Handoff: Featherpaper (live wallpaper Windows yang sangat ringan)
 
+Terakhir diperbarui: 30 Nov 2026. Status: **prototipe beta-v0.0.1 sudah jalan di PC pengguna dan sudah diukur.**
+
+> Di chat baru, minta pengguna meng-upload `src/main.rs` dan `.github/workflows/release.yml` dari repo GitHub-nya, karena file buatan chat sebelumnya tidak ikut terbawa.
+
 ## Tujuan
-Bikin app mirip Lively Wallpaper tapi jauh lebih ringan (CPU/RAM/GPU idle sekecil mungkin).
-Platform: Windows. Core: Rust (dipilih karena paling ringan saat jalan, aman memori, dan API Windows mudah lewat crate `windows`).
-Nama app: **Featherpaper**. Versi awal: 0.0.1, tag rilis `beta-v0.0.1`.
+Bikin app mirip Lively Wallpaper tapi jauh lebih ringan (CPU/RAM/GPU sekecil mungkin).
+Platform: Windows. Core: Rust (paling ringan saat jalan, aman memori, API Windows lewat crate `windows`).
+Nama: **Featherpaper**. Repo GitHub privat bernama `Featherpaper` (pengguna memakai GitHub Desktop).
+Lingkungan uji pengguna: Windows 10 (build 19045), 2 monitor 1920x1080.
 
 ## Keputusan yang sudah diambil
 - Fokus awal: video, GIF, gambar. Web wallpaper, shader, dan fitur interaktif ditunda (sumber beban terbesar).
@@ -12,44 +17,67 @@ Nama app: **Featherpaper**. Versi awal: 0.0.1, tag rilis `beta-v0.0.1`.
 - Pause otomatis berbasis event Windows (SetWinEventHook), bukan polling terus-menerus.
 - Fullscreen exclusive dan borderless diperlakukan sama: pause kalau ada jendela yang menutupi seluruh monitor (toleransi 2 px), dicek per monitor.
 - Default pause per monitor; opsi `--pause-all` untuk pause semua monitor.
-- Jendela yang diabaikan saat deteksi: Progman, WorkerW, Shell_TrayWnd, Shell_SecondaryTrayWnd, jendela wallpaper sendiri, CEF-OSC-WIDGET, jendela cloaked, dan overlay click-through.
-
-## Kondisi sekarang
-- Prototipe Rust sudah ditulis (`featherpaper-repo.zip`): `Cargo.toml`, `src/main.rs`, `.gitignore`, `README.md`, `.github/workflows/release.yml`.
-- Video diputar oleh **mpv.exe sebagai proses terpisah per monitor** (`--wid` ke jendela wallpaper, hardware decoding, kontrol pause lewat named pipe). Ini jalan pintas sementara untuk memvalidasi bagian Windows-nya, dan lebih berat dari target akhir.
-- **Kode belum pernah dikompilasi atau dites** (sandbox tanpa Rust dan bukan Windows). Kemungkinan ada error kompilasi kecil karena beda versi crate `windows` (dipatok 0.58).
-- Rilis lewat GitHub Actions di runner Windows: build, download mpv terbaru dari shinchiro/mpv-winbuild-cmake (pola `mpv-x86_64-2*.7z`), kemas zip, buat **pre-release**. Trigger: push tag `beta-v*` atau tombol manual "Run workflow". Pakai GitHub Desktop.
-- Rencana build pertama: lewat tombol manual (tag baru dibuat kalau build sukses, jadi tidak ada tag yang perlu dibersihkan kalau gagal).
-
-## Desain UI (dari Google Stitch, sudah ada)
-- Tema gelap, aksen coral/pink ("Warm Sunset Mica"), layar library, settings, dan menu tray. Ikon: bulu putih dengan sudut kertas terlipat.
-- Catatan: thumbnail kosong dan angka CPU/RAM di mockup hanyalah contoh AI, bukan hasil ukur. Versi di mockup tidak konsisten (v1.4, v1.4.2).
-- Ikon perlu dicek terbaca di 16x16 dan 32x32, background harus transparan, dan perlu dikonversi ke `.ico`.
-- Fitur mockup yang terlalu berat untuk tahap awal: tab Interactive/shader, Export Diagnostic Log, Frametime Jitter, hotkey global.
+- Jendela yang diabaikan saat deteksi: Progman, WorkerW, Shell_TrayWnd, Shell_SecondaryTrayWnd, jendela wallpaper sendiri, CEF-OSC-WIDGET, jendela cloaked, overlay click-through.
+- Versi dan tag rilis disamakan: tag `beta-vX.x.x` dibuat otomatis dari `version` di `Cargo.toml`.
 - UI jangan dibuat di atas WebView/Chromium (bertentangan dengan tujuan ringan); sebaiknya native atau sangat minimal.
 
-## Yang belum diketahui / belum dites
-1. Apakah build di GitHub Actions sukses (kalau gagal: lihat log tab Actions, kirim ke chat).
-2. Apakah video benar-benar muncul di belakang ikon (terutama Windows 11 24H2, susunan Progman/WorkerW berbeda).
-3. Apakah pause/resume bekerja: game fullscreen, alt-tab, minimize, dua monitor.
-4. Angka asli CPU/RAM/GPU di Task Manager untuk `featherpaper.exe` dan `mpv.exe`, saat jalan dan saat pause.
-5. Apakah nama aset mpv di workflow masih cocok.
+## Arsitektur kode saat ini (`src/main.rs`, satu file)
+- `find_wallpaper_parent()`: kirim pesan 0x052C ke Progman, cari WorkerW (susunan klasik; cadangan untuk Windows 11 24H2 di mana WorkerW jadi anak Progman).
+- `list_monitors()`: EnumDisplayMonitors, **dibaca sekali saat start**. Jendela anak dibuat per monitor (kelas `FeatherpaperWall`, window proc `wall_proc` yang membungkus `DefWindowProcW`).
+- `spawn_mpv()`: satu proses `mpv.exe` per monitor dengan `--wid=<hwnd>`, `--loop-file=inf`, `--no-audio`, `--hwdec=auto-safe`, `--panscan=1.0`, `--input-ipc-server=\\.\pipe\featherpaper-N`, dan beberapa opsi hemat.
+- Pause/resume dikirim ke mpv lewat named pipe (`set_property pause true/false`).
+- `scan_covered()`: EnumWindows, cari jendela yang menutupi seluruh monitor; hasilnya per monitor.
+- Loop utama: `MsgWaitForMultipleObjects` (tidur sampai ada event, maksimal 2 detik), debounce 100 ms, flag `DIRTY` diset oleh hook event.
+- Argumen: `featherpaper.exe <video> [--pause-all] [--mpv <path>]`. Ctrl+C membersihkan proses mpv.
+- Crate `windows` dipatok **0.58**. Satu error kompilasi sudah diperbaiki (DefWindowProcW tidak bisa dipakai langsung sebagai window proc).
 
-## Keterbatasan prototipe yang diketahui
-- mpv per monitor menambah RAM; nanti diganti decoder di dalam proses (libmpv in-process atau Media Foundation).
-- Kalau Featherpaper di-kill paksa, `mpv.exe` bisa tersisa (solusi: Job Object dengan KILL_ON_JOB_CLOSE).
-- Colok/cabut monitor atau ganti resolusi belum ditangani.
-- Taskbar auto-hide membuat app yang di-maximize dianggap fullscreen (wallpaper pause, wajar).
-- Overlay tertentu bisa menyebabkan pause salah; tambahkan ke daftar abaikan kalau ketemu.
-- Belum ada batas FPS, UI, tray, library, atau pengaturan.
+## Rilis (GitHub Actions)
+- `.github/workflows/release.yml`: runner `windows-latest`, `cargo build --release`, download mpv terbaru dari shinchiro/mpv-winbuild-cmake (pola `mpv-x86_64-2*.7z`), kemas `featherpaper.exe` + `mpv.exe` + dll + README jadi zip, buat **pre-release**.
+- Trigger: tombol manual "Run workflow" atau push tag `beta-v*` (harus sama dengan versi di `Cargo.toml`, kalau beda build digagalkan).
+- Build dan rilis `beta-v0.0.1` **sudah berhasil**.
 
-## Langkah berikutnya (urutan usulan)
-1. Jalankan workflow, perbaiki error kompilasi dari log.
-2. Tes di PC: tampilan, pause/resume, lalu ukur Task Manager.
-3. Dari angka asli, putuskan seberapa cepat mpv diganti decoder in-process.
-4. Tambah: tray minimal, batas FPS, penanganan monitor berubah, Job Object.
-5. Baru UI ringan (library, settings) berdasarkan desain Stitch, dipangkas ke fitur inti.
-6. Kemas ikon `.ico` yang benar.
+## Hasil uji di PC pengguna (angka dari Task Manager, tab Details)
+| Skenario | featherpaper.exe | tiap mpv.exe (ada 2) |
+|---|---|---|
+| GIF kecil (resolusi rendah, gambar pecah) | ~0,7 MB RAM, CPU 0, GPU 0 | ~68-70 MB RAM, CPU 0, GPU 0 |
+| Video 1080p 60 fps | ~0,7 MB RAM, CPU 0, GPU 0 | ~77 MB RAM, CPU 0, GPU ~4% |
+
+- Total sekitar 154 MB RAM untuk video 1080p60, hampir semuanya dari dua proses mpv.
+- CPU tetap 0 untuk video 1080p60, yang mengindikasikan hardware decoding aktif (belum diverifikasi langsung).
+- Belum diketahui: kodek video yang dipakai, apakah ada monitor yang sedang pause saat diukur, dan **pembanding Lively Wallpaper dengan file yang sama (belum diukur)**.
+- Dibuktikan jalan: wallpaper di belakang ikon di 2 monitor; pause per monitor saat video fullscreen di Monitor 1 (Monitor 2 tidak ikut pause). Log console: `[Monitor 1] PAUSE (ditutup: <judul jendela>)`.
+
+## Masalah dan keterbatasan yang diketahui
+1. **Celah exclusive fullscreen:** kalau game mengganti resolusi, ukuran jendelanya lebih kecil dari ukuran monitor yang dicatat saat start, jadi pause tidak terpicu. Perlu baca ulang ukuran monitor tiap pengecekan dan tanggapi perubahan resolusi. (Pengguna minta ditunda dulu.)
+2. Teks log `(ditutup: ...)` mengambil judul dari monitor pertama yang tertutup, bukan monitor yang sedang di-pause. Hanya memengaruhi teks log.
+3. `featherpaper.exe` yang dibuka tanpa argumen langsung menutup jendela console (hanya mencetak petunjuk), membingungkan pengguna awam. Perlu menunggu tombol sebelum menutup saat error/tanpa argumen.
+4. mpv per monitor menambah RAM (~77 MB per monitor untuk video 1080p60).
+5. Kalau Featherpaper di-kill paksa, `mpv.exe` bisa tersisa (solusi: Job Object dengan KILL_ON_JOB_CLOSE).
+6. Colok/cabut monitor atau ganti resolusi belum ditangani.
+7. Taskbar auto-hide membuat app yang di-maximize dianggap fullscreen (wallpaper pause, wajar).
+8. Overlay tertentu bisa menyebabkan pause salah; tambahkan ke daftar abaikan kalau ketemu.
+9. GIF tidak bisa hardware decoding; GIF besar bisa menaikkan CPU. Saran: konversi ke mp4/webm.
+10. Belum ada batas FPS, UI, tray, library, pengaturan, jalan otomatis saat Windows start.
+
+## Usulan v0.0.2 (belum dikerjakan; pengguna sempat diminta konfirmasi)
+- Pangkas opsi mpv (matikan config, script, ytdl, cache yang tidak dipakai) lalu ukur ulang.
+- Opsi `--free-on-pause`: tutup proses mpv saat pause lama (RAM kembali ~150 MB saat main game), jalankan lagi saat resume. Konsekuensi: jeda sekitar sedetik dan animasi mulai dari awal.
+- Perbaiki teks log (judul jendela untuk monitor yang benar).
+- Jendela console menunggu tombol saat error atau tanpa argumen.
+- Versi di `Cargo.toml` jadi `0.0.2` (tag `beta-v0.0.2` otomatis).
+- Setelah itu pengguna ukur ulang dengan cara yang sama.
+
+## Rencana lebih jauh (urutan usulan)
+1. Tray icon minimal dan opsi jalan otomatis saat Windows start (supaya tidak perlu CMD).
+2. Batas FPS, penanganan monitor berubah, Job Object.
+3. Ganti mpv dengan pemutar yang jalan langsung di dalam program (libmpv in-process atau Media Foundation + D3D11) kalau RAM masih terlalu besar. Pekerjaan terbesar.
+4. UI ringan berdasarkan desain Stitch, dipangkas ke fitur inti. Ikon `.ico` yang benar.
+
+## Desain UI (dari Google Stitch, sudah ada di zip pengguna)
+- Tema gelap, aksen coral/pink ("Warm Sunset Mica"), layar library, settings, menu tray. Ikon: bulu putih dengan sudut kertas terlipat.
+- Thumbnail kosong dan angka CPU/RAM di mockup hanya contoh AI. Versi di mockup tidak konsisten (v1.4, v1.4.2).
+- Ikon perlu dicek terbaca di 16x16 dan 32x32, background transparan, dan dikonversi ke `.ico`.
+- Fitur mockup yang terlalu berat untuk tahap awal: tab Interactive/shader, Export Diagnostic Log, Frametime Jitter, hotkey global.
 
 ## Konteks tambahan
-Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan di awal: booster umumnya oversold, launcher harus ringan dan fitur boost opt-in dan transparan. Ide itu terpisah dari Featherpaper tapi bisa nyambung nanti (wallpaper yang pause otomatis saat game jalan).
+Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan awal: booster umumnya oversold, launcher harus ringan, fitur boost opt-in dan transparan. Ide itu terpisah dari Featherpaper tapi bisa nyambung nanti (wallpaper yang pause/menutup diri otomatis saat game jalan).
