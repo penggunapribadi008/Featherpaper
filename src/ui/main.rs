@@ -8,6 +8,7 @@
 // painter (tanpa file gambar/ikon tambahan). Font: Plus Jakarta Sans kalau ada di folder
 // `fonts` di samping exe, kalau tidak Segoe UI bawaan Windows.
 #![windows_subsystem = "windows"]
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -813,41 +814,6 @@ fn paint_thumb(p: &egui::Painter, rect: Rect, round: [f32; 4], thumb: Option<&Th
 // Kartu & baris pengaturan
 // ---------------------------------------------------------------------------
 
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let r = egui::Frame::none()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, a(BLUSH, 30)))
-        .rounding(16.0)
-        .inner_margin(20.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner;
-    ui.add_space(16.0);
-    r
-}
-
-/// Kepala kartu: kotak ikon, judul, subjudul, dan lencana opsional di kanan.
-fn card_header(ui: &mut egui::Ui, ic: Ic, title: &str, subtitle: &str, badge: Option<&str>) {
-    let wd = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(wd, 40.0), Sense::hover());
-    let p = ui.painter().clone();
-    let ib = Rect::from_min_size(rect.min, vec2(40.0, 40.0));
-    p.rect_filled(ib, 10.0, a(CORAL, 30));
-    p.rect_stroke(ib, 10.0, Stroke::new(1.0, a(CORAL, 70)));
-    draw_icon(&p, ib.center(), 20.0, ic, PEACH);
-    p.text(pos2(rect.left() + 54.0, rect.top() + 1.0), Align2::LEFT_TOP, title, fb(15.5), TEXT);
-    p.text(pos2(rect.left() + 54.0, rect.top() + 23.0), Align2::LEFT_TOP, subtitle, f(12.5), MUTED);
-    if let Some(b) = badge {
-        let g = p.layout_no_wrap(b.to_string(), fm(11.0), PEACH);
-        let br = Rect::from_min_size(pos2(rect.right() - g.size().x - 20.0, rect.top() + 4.0), g.size() + vec2(20.0, 10.0));
-        p.rect_stroke(br, br.height() / 2.0, Stroke::new(1.0, a(BLUSH, 90)));
-        p.galley(br.min + vec2(10.0, 5.0), g, PEACH);
-    }
-    ui.add_space(14.0);
-}
-
 /// Dasar satu baris pengaturan: latar, judul, penjelasan. `right_w` = lebar yang disisakan untuk kontrol.
 fn row_base(ui: &mut egui::Ui, title: &str, desc: &str, right_w: f32) -> Rect {
     let wd = ui.available_width();
@@ -856,13 +822,11 @@ fn row_base(ui: &mut egui::Ui, title: &str, desc: &str, right_w: f32) -> Rect {
     let gd = p.layout(desc.to_string(), f(12.0), MUTED, (wd - 32.0 - right_w - 16.0).max(120.0));
     let h = (14.0 + gt.size().y + 3.0 + gd.size().y + 14.0).max(58.0);
     let (rect, _) = ui.allocate_exact_size(vec2(wd, h), Sense::hover());
-    p.rect_filled(rect, 12.0, a(Color32::WHITE, 8));
-    p.rect_stroke(rect, 12.0, Stroke::new(1.0, a(BLUSH, 20)));
-    let ty = rect.top() + 14.0;
+    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, a(BLUSH, 18)));
+    let ty    let ty = rect.top() + 14.0;
     let dy = ty + gt.size().y + 3.0;
-    p.galley(pos2(rect.left() + 16.0, ty), gt, TEXT);
-    p.galley(pos2(rect.left() + 16.0, dy), gd, MUTED);
-    ui.add_space(8.0);
+    p.galley(pos2(rect.left() + 2.0, ty), gt, TEXT);
+    p.galley(pos2(rect.left() + 2.0, dy), gd, MUTED);
     rect
 }
 
@@ -907,8 +871,6 @@ fn setting_row_slider(ui: &mut egui::Ui, title: &str, desc: &str, val: &mut u32)
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Library,
-    Displays,
-    Favorites,
     Settings,
 }
 
@@ -921,7 +883,6 @@ enum Ev {
 enum Act {
     Assign(usize, Option<usize>), // (item, monitor; None = semua)
     Remove(usize),
-    Fav(usize),
 }
 
 struct App {
@@ -1254,25 +1215,6 @@ impl App {
         self.apply();
     }
 
-    fn step_wallpaper(&mut self, dir: i32) {
-        if self.cfg.library.is_empty() {
-            return;
-        }
-        let n = self.cfg.library.len() as i32;
-        let focus = self.focus.min(self.n_mon.saturating_sub(1));
-        let cur = self
-            .cfg
-            .assigned
-            .get(focus)
-            .cloned()
-            .flatten()
-            .and_then(|p| self.cfg.library.iter().position(|i| i.path == p))
-            .map(|i| i as i32)
-            .unwrap_or(if dir > 0 { -1 } else { 0 });
-        let next = (((cur + dir) % n) + n) % n;
-        self.assign(next as usize, Some(focus));
-    }
-
     fn item_name(&self, path: &str) -> String {
         self.cfg
             .library
@@ -1299,7 +1241,7 @@ impl App {
         let p = ui.painter().clone();
         p.line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, a(BLUSH, 22)));
 
-        // Kiri: ikon, nama, versi.
+        // Kiri: ikon dan nama.
         let icon_r = Rect::from_center_size(pos2(bar.left() + 28.0, bar.center().y), vec2(22.0, 22.0));
         p.image(
             self.icon.id(),
@@ -1307,32 +1249,7 @@ impl App {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        let nm = p.text(pos2(bar.left() + 46.0, bar.center().y), Align2::LEFT_CENTER, "Featherpaper", fb(14.0), TEXT);
-        let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
-        let vg = p.layout_no_wrap(ver, fm(11.0), MUTED);
-        let vr = Rect::from_min_size(pos2(nm.right() + 10.0, bar.center().y - 10.0), vg.size() + vec2(16.0, 6.0));
-        p.rect_filled(vr, 10.0, a(Color32::WHITE, 12));
-        p.rect_stroke(vr, 10.0, Stroke::new(1.0, a(BLUSH, 40)));
-        p.galley(vr.min + vec2(8.0, 3.0), vg, MUTED);
-
-        // Tengah: status engine.
-        let status = if self.busy {
-            "Menerapkan…".to_string()
-        } else if self.running {
-            format!("Engine aktif · {} monitor", self.n_mon)
-        } else {
-            "Engine berhenti".to_string()
-        };
-        let sg = p.layout_no_wrap(status, fm(12.0), TEXT);
-        let pw = sg.size().x + 40.0;
-        let pr = Rect::from_center_size(pos2(bar.center().x, bar.center().y), vec2(pw, 26.0));
-        if pr.left() > vr.right() + 20.0 && pr.right() < bar.right() - 160.0 {
-            p.rect_filled(pr, 13.0, a(Color32::WHITE, 10));
-            p.rect_stroke(pr, 13.0, Stroke::new(1.0, a(BLUSH, 40)));
-            let dot = if self.busy { PEACH } else if self.running { CORAL } else { SUBTLE };
-            p.circle_filled(pos2(pr.left() + 14.0, pr.center().y), 3.5, dot);
-            p.galley(pos2(pr.left() + 26.0, pr.center().y - sg.size().y / 2.0), sg, TEXT);
-        }
+        p.text(pos2(bar.left() + 46.0, bar.center().y), Align2::LEFT_CENTER, "Featherpaper", fb(14.0), TEXT);
 
         // Kanan: minimize, maximize, tutup.
         for (k, kind) in [(0usize, 2u8), (1, 1), (2, 0)] {
@@ -1370,105 +1287,65 @@ impl App {
         let p = ui.painter().clone();
         let area = ui.max_rect();
         let wd = ui.available_width();
-        ui.add_space(14.0);
-        let (lab, _) = ui.allocate_exact_size(vec2(wd, 20.0), Sense::hover());
-        p.text(lab.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "MENU", fm(10.5), SUBTLE);
-        ui.add_space(2.0);
-        let nfav = self.cfg.library.iter().filter(|i| i.fav).count();
-        for (page, label, ic) in [
-            (Page::Library, "Library", Ic::Library),
-            (Page::Displays, "Displays", Ic::Display),
-            (Page::Favorites, "Favorites", Ic::Heart),
-            (Page::Settings, "Settings", Ic::Sliders),
-        ] {
-            let (rect, _) = ui.allocate_exact_size(vec2(wd, 42.0), Sense::hover());
+        ui.add_space(10.0);
+        for (page, label, ic) in [(Page::Library, "Library", Ic::Library), (Page::Settings, "Pengaturan", Ic::Sliders)] {
+            let (rect, _) = ui.allocate_exact_size(vec2(wd, 40.0), Sense::hover());
             let resp = ui.interact(rect, Id::new(("nav", label)), Sense::click());
             hand(ui, &resp);
             let selected = self.page == page;
             if selected {
-                let pts = rounded_points(rect, [10.0; 4], 6);
-                let (x0, ww) = (rect.left(), rect.width());
-                fill_poly(&p, &pts, None, &|q| lerp_c(a(CORAL, 52), a(CORAL, 4), (q.x - x0) / ww));
-                p.rect_stroke(rect, 10.0, Stroke::new(1.0, a(CORAL, 40)));
-                p.rect_filled(
-                    Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 20.0)),
-                    1.5,
-                    CORAL,
-                );
+                p.rect_filled(rect, 10.0, a(CORAL, 36));
             } else if resp.hovered() {
                 p.rect_filled(rect, 10.0, a(Color32::WHITE, 10));
             }
             let col = if selected { TEXT } else { MUTED };
-            draw_icon(&p, pos2(rect.left() + 26.0, rect.center().y), 19.0, ic, if selected { PEACH } else { col });
-            p.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, label, if selected { fb(14.0) } else { f(14.0) }, col);
-            if page == Page::Favorites && nfav > 0 {
-                let g = p.layout_no_wrap(nfav.to_string(), fm(11.0), PEACH);
-                let br = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(g.size().x + 12.0, 18.0));
-                p.rect_filled(br, 9.0, a(CORAL, 36));
-                p.galley(br.center() - g.size() / 2.0, g, PEACH);
-            }
+            draw_icon(&p, pos2(rect.left() + 24.0, rect.center().y), 18.0, ic, if selected { PEACH } else { col });
+            p.text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, label, if selected { fb(14.0) } else { f(14.0) }, col);
             if resp.clicked() {
                 self.page = page;
             }
             ui.add_space(2.0);
         }
 
-        // Bawah: status engine.
-        let sr = Rect::from_min_size(pos2(area.left(), area.bottom() - 46.0), vec2(wd, 40.0));
-        p.rect_filled(sr, 10.0, a(Color32::WHITE, 9));
-        p.rect_stroke(sr, 10.0, Stroke::new(1.0, a(BLUSH, 30)));
-        let dot = if self.running { GREEN } else { SUBTLE };
-        p.circle_filled(pos2(sr.left() + 16.0, sr.center().y), 4.0, dot);
-        p.text(
-            pos2(sr.left() + 30.0, sr.center().y),
-            Align2::LEFT_CENTER,
-            if self.running { "Engine aktif" } else { "Engine berhenti" },
-            f(13.0),
-            TEXT,
-        );
-        p.text(pos2(sr.right() - 12.0, sr.center().y), Align2::RIGHT_CENTER, format!("{} MON", self.n_mon), fm(10.5), SUBTLE);
+        // Bawah: status singkat dan satu tombol.
+        let dot = if self.busy { PEACH } else if self.running { GREEN } else { SUBTLE };
+        let status = if self.busy {
+            "Menerapkan…"
+        } else if self.running {
+            "Wallpaper aktif"
+        } else {
+            "Wallpaper berhenti"
+        };
+        let y = area.bottom() - 84.0;
+        p.circle_filled(pos2(area.left() + 14.0, y + 10.0), 4.0, dot);
+        p.text(pos2(area.left() + 28.0, y + 10.0), Align2::LEFT_CENTER, status, f(13.0), MUTED);
+        let br = Rect::from_min_size(pos2(area.left(), area.bottom() - 54.0), vec2(wd, 40.0));
+        let label = if self.running { "Hentikan" } else { "Terapkan" };
+        if ghost_button_at(ui, br, Id::new("side_toggle"), label, None).clicked() && !self.busy {
+            if self.running {
+                self.stop();
+            } else {
+                self.apply();
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
-    // Header halaman (judul, chip monitor, tombol tambah)
+    // Header halaman (judul dan tombol tambah)
     // -----------------------------------------------------------------------
 
-    fn page_header(&mut self, ui: &mut egui::Ui, title: &str, subtitle: &str, add_btn: bool) {
+    fn page_header(&mut self, ui: &mut egui::Ui, title: &str, add_btn: bool) {
         let wd = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(wd, 62.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(wd, 40.0), Sense::hover());
         let p = ui.painter().clone();
-        p.text(rect.left_top() + vec2(0.0, 0.0), Align2::LEFT_TOP, title, fb(27.0), TEXT);
-        p.text(rect.left_top() + vec2(0.0, 38.0), Align2::LEFT_TOP, subtitle, f(13.0), MUTED);
-        let mut x = rect.right();
+        p.text(rect.left_center(), Align2::LEFT_CENTER, title, fb(24.0), TEXT);
         let mut add_clicked = false;
         if add_btn {
-            let label = "Tambah Wallpaper";
+            let label = "Tambah";
             let bw = btn_w(&p, label, true, 18.0);
-            let br = Rect::from_min_size(pos2(x - bw, rect.top() + 6.0), vec2(bw, 38.0));
+            let br = Rect::from_min_size(pos2(rect.right() - bw, rect.top() + 1.0), vec2(bw, 38.0));
             if gradient_button_at(ui, br, Id::new("add_btn"), label, Some(Ic::Plus)).clicked() {
                 add_clicked = true;
-            }
-            x -= bw + 14.0;
-        }
-        if self.page != Page::Settings {
-            for m in (0..self.n_mon.min(3)).rev() {
-                let name = match self.cfg.assigned.get(m).cloned().flatten() {
-                    Some(path) => self.item_name(&path),
-                    None => "Kosong".to_string(),
-                };
-                let tag = p.layout_no_wrap(format!("D{}", m + 1), fm(12.0), PEACH);
-                let ng = trunc_galley(&p, &name, f(12.5), MUTED, 120.0);
-                let cw = 14.0 + tag.size().x + 8.0 + ng.size().x + 14.0;
-                if x - cw < rect.left() + 380.0 {
-                    break;
-                }
-                let r = Rect::from_min_size(pos2(x - cw, rect.top() + 6.0), vec2(cw, 38.0));
-                p.rect_filled(r, 10.0, a(Color32::WHITE, 10));
-                p.rect_stroke(r, 10.0, Stroke::new(1.0, a(BLUSH, 34)));
-                let cy = r.center().y;
-                p.galley(pos2(r.left() + 14.0, cy - tag.size().y / 2.0), tag.clone(), PEACH);
-                p.galley(pos2(r.left() + 14.0 + tag.size().x + 8.0, cy - ng.size().y / 2.0), ng, MUTED);
-                x -= cw + 8.0;
             }
         }
         if !self.msg.is_empty() {
@@ -1482,136 +1359,66 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Halaman Library / Favorites
+    // Halaman Library
     // -----------------------------------------------------------------------
 
-    fn library_page(&mut self, ui: &mut egui::Ui, favs_only: bool) {
-        let (title, sub) = if favs_only {
-            ("Favorites", "Wallpaper yang kamu tandai dengan ikon hati.")
-        } else {
-            ("Wallpaper Library", "Kelola wallpaper dan pilih untuk tiap monitor.")
-        };
-        self.page_header(ui, title, sub, !favs_only);
-        ui.add_space(8.0);
-        self.load_thumbs();
-
-        // Baris filter + pencarian.
-        let base: Vec<usize> = (0..self.cfg.library.len())
-            .filter(|&i| !favs_only || self.cfg.library[i].fav)
-            .collect();
-        let count = |k: u8| -> usize {
-            base.iter()
-                .filter(|&&i| k == 0 || kind_of(&self.cfg.library[i].path) + 1 == k)
-                .count()
-        };
-        let row_w = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(vec2(row_w, 34.0), Sense::hover());
-        let p = ui.painter().clone();
-        let mut x = row.left();
-        for (label, k) in [("Semua", 0u8), ("Video", 1), ("GIF", 2), ("Gambar", 3)] {
-            let text = if k == 0 { format!("{label} ({})", count(0)) } else { format!("{label} ({})", count(k)) };
-            let wd = text_w(&p, &text, f(13.0)) + 26.0;
-            let r = Rect::from_min_size(pos2(x, row.top() + 1.0), vec2(wd, 32.0));
-            if chip_at(ui, r, Id::new(("filter", k)), &text, self.filter == k).clicked() {
-                self.filter = k;
-            }
-            x += wd + 8.0;
-        }
-        let sw = 260.0f32.min((row.right() - x - 12.0).max(150.0));
-        let sr = Rect::from_min_size(pos2(row.right() - sw, row.top() + 1.0), vec2(sw, 32.0));
-        p.rect_filled(sr, 8.0, Color32::from_rgb(0x1C, 0x17, 0x1A));
-        draw_icon(&p, pos2(sr.left() + 18.0, sr.center().y), 16.0, Ic::Search, MUTED);
-        let te_rect = Rect::from_min_max(pos2(sr.left() + 34.0, sr.top() + 3.0), pos2(sr.right() - 8.0, sr.bottom() - 3.0));
-        let te = ui.put(
-            te_rect,
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Cari wallpaper...")
-                .frame(false)
-                .desired_width(te_rect.width()),
-        );
-        let focused = te.has_focus();
-        p.rect_stroke(sr, 8.0, Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { CORAL } else { a(BLUSH, 40) }));
-
-        // Area drop file (hanya di Library).
-        let empty = self.cfg.library.is_empty();
-        let mut browse = false;
-        if !favs_only {
-            ui.add_space(10.0);
-            let dz_h = if empty { 210.0 } else { 56.0 };
-            let (dz, _) = ui.allocate_exact_size(vec2(ui.available_width(), dz_h), Sense::hover());
-            let hot = self.drop_hover;
-            p.rect_filled(dz, 14.0, a(CORAL, if hot { 30 } else { 9 }));
-            let line_col = if hot { CORAL } else { a(BLUSH, 90) };
-            let r = dz.shrink(1.0);
-            let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
-            for i in 0..4 {
-                let (p0, p1) = (corners[i], corners[(i + 1) % 4]);
-                let (q0, q1) = {
-                    // Sisakan sudut bulat dengan memendekkan ujung garis.
-                    let d = (p1 - p0).normalized() * 12.0;
-                    (p0 + d, p1 - d)
-                };
-                p.extend(egui::Shape::dashed_line(&[q0, q1], Stroke::new(1.2, line_col), 6.0, 5.0));
-            }
-            if empty {
-                let c = dz.center();
-                let cr = Rect::from_center_size(pos2(c.x, c.y - 44.0), vec2(54.0, 54.0));
-                p.rect_filled(cr, 14.0, a(CORAL, 34));
-                p.rect_stroke(cr, 14.0, Stroke::new(1.0, a(CORAL, 80)));
-                draw_icon(&p, cr.center(), 26.0, Ic::Upload, PEACH);
-                p.text(pos2(c.x, c.y + 2.0), Align2::CENTER_CENTER, "Library masih kosong", fb(17.0), TEXT);
-                p.text(pos2(c.x, c.y + 26.0), Align2::CENTER_CENTER, "Seret file MP4, WebM, GIF, atau gambar ke jendela ini", f(13.0), MUTED);
-                let br = Rect::from_center_size(pos2(c.x, c.y + 62.0), vec2(150.0, 34.0));
-                if ghost_button_at(ui, br, Id::new("browse_empty"), "Telusuri file", Some(Ic::Plus)).clicked() {
-                    browse = true;
-                }
-            } else {
-                let ib = Rect::from_center_size(pos2(dz.left() + 32.0, dz.center().y), vec2(34.0, 34.0));
-                p.rect_filled(ib, 10.0, a(CORAL, 34));
-                draw_icon(&p, ib.center(), 18.0, Ic::Upload, PEACH);
-                let t = p.text(pos2(dz.left() + 58.0, dz.center().y), Align2::LEFT_CENTER, "Seret file media ke sini", fb(14.0), TEXT);
-                if t.right() + 300.0 < dz.right() {
-                    p.text(pos2(t.right() + 12.0, dz.center().y), Align2::LEFT_CENTER, "mendukung MP4, WebM, GIF, dan gambar", f(13.0), MUTED);
-                }
-                let br = Rect::from_center_size(pos2(dz.right() - 64.0, dz.center().y), vec2(100.0, 32.0));
-                if ghost_button_at(ui, br, Id::new("browse_btn"), "Telusuri", None).clicked() {
-                    browse = true;
-                }
-            }
-        }
+    fn library_page(&mut self, ui: &mut egui::Ui) {
+        self.page_header(ui, "Library", true);
         ui.add_space(14.0);
+        self.load_thumbs();
+        let p = ui.painter().clone();
+        let empty = self.cfg.library.is_empty();
 
-        // Filter tampilan.
-        let q = self.query.trim().to_lowercase();
-        let visible: Vec<usize> = base
-            .iter()
-            .copied()
-            .filter(|&i| {
-                let it = &self.cfg.library[i];
-                (self.filter == 0 || kind_of(&it.path) + 1 == self.filter)
-                    && (q.is_empty() || it.name.to_lowercase().contains(&q))
-            })
-            .collect();
-
-        if visible.is_empty() {
-            if !empty || favs_only {
-                let msg = if favs_only && base.is_empty() {
-                    "Belum ada favorit. Tekan ikon hati pada kartu wallpaper."
-                } else {
-                    "Tidak ada wallpaper yang cocok."
-                };
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new(msg).color(MUTED));
-                });
-            }
-            if browse {
+        // Kosong: satu ajakan sederhana.
+        if empty {
+            ui.add_space(40.0);
+            let (dz, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
+            let hot = self.drop_hover;
+            p.rect_filled(dz, 16.0, a(CORAL, if hot { 30 } else { 8 }));
+            p.rect_stroke(dz, 16.0, Stroke::new(1.0_f32, if hot { CORAL } else { a(BLUSH, 50) }));
+            let c = dz.center();
+            p.text(pos2(c.x, c.y - 34.0), Align2::CENTER_CENTER, "Belum ada wallpaper", fb(18.0), TEXT);
+            p.text(pos2(c.x, c.y - 6.0), Align2::CENTER_CENTER, "Seret file video, GIF, atau gambar ke sini", f(13.0), MUTED);
+            let br = Rect::from_center_size(pos2(c.x, c.y + 40.0), vec2(150.0, 36.0));
+            if ghost_button_at(ui, br, Id::new("browse_empty"), "Pilih file", None).clicked() {
                 self.pick_files();
             }
             return;
         }
 
-        // Grid kartu.
+        // Pencarian hanya muncul kalau koleksi sudah banyak.
+        if self.cfg.library.len() > 8 {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            let sr = Rect::from_min_size(pos2(row.left(), row.top() + 1.0), vec2(280.0_f32.min(row.width()), 32.0));
+            p.rect_filled(sr, 8.0, Color32::from_rgb(0x1C, 0x17, 0x1A));
+            draw_icon(&p, pos2(sr.left() + 18.0, sr.center().y), 16.0, Ic::Search, MUTED);
+            let te_rect = Rect::from_min_max(pos2(sr.left() + 34.0, sr.top() + 3.0), pos2(sr.right() - 8.0, sr.bottom() - 3.0));
+            let te = ui.put(
+                te_rect,
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Cari...")
+                    .frame(false)
+                    .desired_width(te_rect.width()),
+            );
+            let focused = te.has_focus();
+            p.rect_stroke(sr, 8.0, Stroke::new(if focused { 1.5_f32 } else { 1.0_f32 }, if focused { CORAL } else { a(BLUSH, 40) }));
+            ui.add_space(14.0);
+        } else {
+            self.query.clear();
+        }
+
+        let q = self.query.trim().to_lowercase();
+        let visible: Vec<usize> = (0..self.cfg.library.len())
+            .filter(|&i| q.is_empty() || self.cfg.library[i].name.to_lowercase().contains(&q))
+            .collect();
+        if visible.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("Tidak ada yang cocok.").color(MUTED));
+            });
+            return;
+        }
+
         let thumbs = &self.thumbs;
         let infos = &self.info;
         let n = self.n_mon;
@@ -1626,9 +1433,9 @@ impl App {
             let cols = (((avail_w + gap) / (250.0 + gap)).floor() as usize).max(1);
             let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
             let thumb_h = (card_w * 9.0 / 16.0).round();
-            let card_h = thumb_h + 62.0;
+            let card_h = thumb_h + 56.0;
             let rows = (visible.len() + cols - 1) / cols;
-            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 90.0), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 20.0), Sense::hover());
             let p = ui.painter().clone();
 
             for (k, &idx) in visible.iter().enumerate() {
@@ -1638,31 +1445,29 @@ impl App {
                 let rect = Rect::from_min_size(min, vec2(card_w, card_h));
                 let trect = Rect::from_min_size(min, vec2(card_w, thumb_h));
                 let hov = ptr.map_or(false, |q| rect.contains(q));
-                let active = assigned.iter().any(|x| x.as_deref() == Some(item.path.as_str()));
+                let used: Vec<String> = (0..n)
+                    .filter(|&m| assigned.get(m).and_then(|v| v.as_deref()) == Some(item.path.as_str()))
+                    .map(|m| format!("D{}", m + 1))
+                    .collect();
+                let active = !used.is_empty();
                 let missing = !Path::new(&item.path).exists();
 
-                if active {
-                    for (g, al) in [(8.0, 10u8), (4.0, 18)] {
-                        p.rect_filled(rect.expand(g), 16.0 + g, a(CORAL, al));
-                    }
-                }
-                p.rect_filled(rect, 16.0, if hov { CARD_HI } else { CARD });
+                p.rect_filled(rect, 14.0, CARD);
                 let ext = Path::new(&item.path)
                     .extension()
                     .map(|e| e.to_string_lossy().to_uppercase())
                     .unwrap_or_default();
-                paint_thumb(&p, trect, [16.0, 16.0, 0.0, 0.0], thumbs.get(&item.path), &ext, &item.name);
-                p.rect_stroke(
-                    rect,
-                    16.0,
-                    Stroke::new(if active { 1.5 } else { 1.0 }, if active { a(PEACH, 120) } else { a(BLUSH, 32) }),
-                );
+                paint_thumb(&p, trect, [14.0, 14.0, 0.0, 0.0], thumbs.get(&item.path), &ext, &item.name);
+                p.rect_stroke(rect, 14.0, Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { CORAL } else { a(BLUSH, 24) }));
 
                 if hov {
-                    let pts = rounded_points(trect, [16.0, 16.0, 0.0, 0.0], 8);
-                    fill_poly(&p, &pts, None, &|_| a(Color32::BLACK, 105));
-                    let mut labels: Vec<(String, Option<usize>)> =
-                        (0..n.min(4)).map(|m| (format!("D{}", m + 1), Some(m))).collect();
+                    let pts = rounded_points(trect, [14.0, 14.0, 0.0, 0.0], 8);
+                    fill_poly(&p, &pts, None, &|_| a(Color32::BLACK, 120));
+                    let mut labels: Vec<(String, Option<usize>)> = if n <= 1 {
+                        vec![("Pakai".to_string(), Some(0))]
+                    } else {
+                        (0..n.min(4)).map(|m| (format!("D{}", m + 1), Some(m))).collect()
+                    };
                     if n > 1 {
                         labels.push(("Semua".to_string(), None));
                     }
@@ -1674,77 +1479,39 @@ impl App {
                         let br = Rect::from_min_size(pos2(x, y), vec2(ws[i], 30.0));
                         let resp = ui.interact(br, Id::new(("assign", idx, i)), Sense::click());
                         hand(ui, &resp);
-                        let on = match m {
-                            Some(mm) => assigned.get(*mm).and_then(|v| v.as_deref()) == Some(item.path.as_str()),
-                            None => false,
-                        };
-                        let bg = if on {
-                            CORAL
-                        } else if resp.hovered() {
-                            a(CORAL, 210)
-                        } else {
-                            a(Color32::BLACK, 175)
-                        };
+                        let bg = if resp.hovered() { CORAL } else { a(Color32::BLACK, 170) };
                         p.rect_filled(br, 15.0, bg);
-                        p.rect_stroke(br, 15.0, Stroke::new(1.0, a(Color32::WHITE, 40)));
                         p.text(br.center(), Align2::CENTER_CENTER, l, fb(12.5), Color32::WHITE);
                         if resp.clicked() && !missing {
                             act = Some(Act::Assign(idx, *m));
                         }
                         x += ws[i] + 6.0;
                     }
-                    let tr = Rect::from_center_size(pos2(trect.right() - 24.0, trect.top() + 24.0), vec2(30.0, 30.0));
+                    let tr = Rect::from_center_size(pos2(trect.right() - 22.0, trect.top() + 22.0), vec2(28.0, 28.0));
                     let resp = ui.interact(tr, Id::new(("remove", idx)), Sense::click());
                     hand(ui, &resp);
-                    p.circle_filled(tr.center(), 15.0, if resp.hovered() { Color32::from_rgb(0xC4, 0x2B, 0x3A) } else { a(Color32::BLACK, 170) });
-                    draw_icon(&p, tr.center(), 15.0, Ic::Trash, Color32::WHITE);
+                    p.circle_filled(tr.center(), 14.0, if resp.hovered() { Color32::from_rgb(0xC4, 0x2B, 0x3A) } else { a(Color32::BLACK, 170) });
+                    draw_icon(&p, tr.center(), 14.0, Ic::Trash, Color32::WHITE);
                     if resp.clicked() {
                         act = Some(Act::Remove(idx));
                     }
                 }
 
-                // Lencana monitor yang memakai wallpaper ini.
-                let mut bx = trect.left() + 10.0;
-                for m in 0..n {
-                    if assigned.get(m).and_then(|v| v.as_deref()) == Some(item.path.as_str()) {
-                        bx += paint_pill(&p, pos2(bx, trect.top() + 10.0), &format!("Display {}", m + 1)) + 6.0;
-                        if bx > trect.right() - 60.0 {
-                            break;
-                        }
-                    }
-                }
-
-                // Badan kartu: nama, info, tombol hati.
-                draw_trunc(&p, pos2(rect.left() + 14.0, thumb_h + 11.0), &clean_name(&item.name), fb(14.0), TEXT, card_w - 14.0 - 48.0);
-                if missing {
-                    p.text(pos2(rect.left() + 14.0, thumb_h + 33.0), Align2::LEFT_TOP, "File tidak ditemukan", f(12.0), Color32::from_rgb(0xFF, 0x8A, 0x80));
+                // Nama dan satu baris info.
+                draw_trunc(&p, pos2(rect.left() + 14.0, thumb_h + 10.0), &clean_name(&item.name), fb(14.0), TEXT, card_w - 28.0);
+                let (line, col) = if missing {
+                    ("File tidak ditemukan".to_string(), Color32::from_rgb(0xFF, 0x8A, 0x80))
+                } else if active {
+                    (format!("Dipakai · {}", used.join(", ")), PEACH)
                 } else {
-                    let info = infos.get(&item.path).cloned().unwrap_or_default();
-                    p.text(pos2(rect.left() + 14.0, thumb_h + 33.0), Align2::LEFT_TOP, info, f(12.0), MUTED);
-                }
-                let hr = Rect::from_center_size(pos2(rect.right() - 28.0, thumb_h + 31.0), vec2(34.0, 34.0));
-                let resp = ui.interact(hr, Id::new(("fav", idx)), Sense::click());
-                hand(ui, &resp);
-                if item.fav {
-                    draw_icon(&p, hr.center(), 20.0, Ic::HeartFill, CORAL);
-                } else {
-                    draw_icon(&p, hr.center(), 20.0, Ic::Heart, if resp.hovered() { TEXT } else { MUTED });
-                }
-                if resp.clicked() {
-                    act = Some(Act::Fav(idx));
-                }
+                    (infos.get(&item.path).cloned().unwrap_or_default(), MUTED)
+                };
+                p.text(pos2(rect.left() + 14.0, thumb_h + 31.0), Align2::LEFT_TOP, line, f(12.0), col);
             }
         });
 
-        if browse {
-            self.pick_files();
-        }
         match act {
             Some(Act::Assign(idx, m)) => self.assign(idx, m),
-            Some(Act::Fav(idx)) => {
-                self.cfg.library[idx].fav = !self.cfg.library[idx].fav;
-                self.save();
-            }
             Some(Act::Remove(idx)) => {
                 let path = self.cfg.library.remove(idx).path;
                 self.thumbs.remove(&path);
@@ -1767,260 +1534,47 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Halaman Displays
-    // -----------------------------------------------------------------------
-
-    fn displays_page(&mut self, ui: &mut egui::Ui) {
-        self.page_header(ui, "Displays & Setup", "Pilih wallpaper untuk tiap monitor (urut dari kiri ke kanan).", false);
-        ui.add_space(10.0);
-        self.load_thumbs();
-        let lib: Vec<(String, String)> = self
-            .cfg
-            .library
-            .iter()
-            .map(|i| (i.path.clone(), clean_name(&i.name)))
-            .collect();
-        let mons = self.mons.clone();
-        let assigned = self.cfg.assigned.clone();
-        let thumbs = &self.thumbs;
-        let mut act: Option<(usize, Option<usize>)> = None; // (monitor, item; None = kosong)
-
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (m, mon) in mons.iter().enumerate() {
-                let wd = ui.available_width() - 4.0;
-                let p = ui.painter().clone();
-                let pad = 20.0;
-                let (tw, th) = (224.0, 126.0);
-                let rw = wd - pad - tw - 20.0 - pad;
-                let mut labels: Vec<String> = vec!["Kosong".to_string()];
-                labels.extend(lib.iter().map(|(_, n)| {
-                    if n.chars().count() > 24 {
-                        n.chars().take(23).collect::<String>() + "…"
-                    } else {
-                        n.clone()
-                    }
-                }));
-                let (rel, flow_h) = flow_layout(&p, &labels, rw.max(160.0), 32.0, 8.0);
-                let h = (pad * 2.0 + th).max(pad * 2.0 + 64.0 + flow_h);
-                let (rect, _) = ui.allocate_exact_size(vec2(wd, h), Sense::hover());
-                p.rect_filled(rect, 16.0, CARD);
-                p.rect_stroke(rect, 16.0, Stroke::new(1.0, a(BLUSH, 30)));
-
-                let cur = assigned.get(m).cloned().flatten();
-                let trect = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(tw, th));
-                let cur_name = cur.as_deref().and_then(|c| lib.iter().find(|(lp, _)| lp == c).map(|(_, n)| n.clone()));
-                paint_thumb(
-                    &p,
-                    trect,
-                    [12.0; 4],
-                    cur.as_deref().and_then(|c| thumbs.get(c)),
-                    if cur.is_some() { "" } else { "KOSONG" },
-                    cur_name.as_deref().unwrap_or("-"),
-                );
-                p.rect_stroke(trect, 12.0, Stroke::new(1.0, a(BLUSH, 40)));
-
-                let rx = trect.right() + 20.0;
-                let ry = rect.top() + pad;
-                let tag = p.layout_no_wrap(format!("Display {}", m + 1), fm(12.0), Color32::from_rgb(0xFF, 0xD9, 0xD6));
-                let tr = Rect::from_min_size(pos2(rx, ry), tag.size() + vec2(20.0, 8.0));
-                p.rect_filled(tr, 6.0, a(CORAL, 70));
-                p.rect_stroke(tr, 6.0, Stroke::new(1.0, a(CORAL, 130)));
-                p.galley(tr.min + vec2(10.0, 4.0), tag, TEXT);
-                let info = format!(
-                    "{}{}x{}",
-                    if mon.primary { "Utama · " } else { "Sekunder · " },
-                    mon.w,
-                    mon.h
-                );
-                p.text(pos2(tr.right() + 10.0, tr.center().y), Align2::LEFT_CENTER, info, fm(12.0), MUTED);
-                if cur.is_some() {
-                    p.circle_filled(pos2(rect.right() - pad - 4.0, tr.center().y), 4.0, GREEN);
-                    p.text(pos2(rect.right() - pad - 14.0, tr.center().y), Align2::RIGHT_CENTER, "Aktif", f(12.0), MUTED);
-                }
-                draw_trunc(&p, pos2(rx, ry + 30.0), cur_name.as_deref().unwrap_or("Belum ada wallpaper"), fb(16.0), TEXT, rw);
-                for (i, rr) in rel.iter().enumerate() {
-                    let r = Rect::from_min_size(pos2(rx, ry + 64.0) + rr.min.to_vec2(), rr.size());
-                    let active = if i == 0 {
-                        cur.is_none()
-                    } else {
-                        cur.as_deref() == Some(lib[i - 1].0.as_str())
-                    };
-                    if chip_at(ui, r, Id::new(("dchip", m, i)), &labels[i], active).clicked() && !active {
-                        act = Some((m, if i == 0 { None } else { Some(i - 1) }));
-                    }
-                }
-                ui.add_space(14.0);
-            }
-        });
-
-        if let Some((m, item)) = act {
-            match item {
-                Some(i) => self.assign(i, Some(m)),
-                None => {
-                    if let Some(slot) = self.cfg.assigned.get_mut(m) {
-                        *slot = None;
-                    }
-                    self.save();
-                    self.apply();
-                }
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Halaman Settings
+    // Halaman Pengaturan
     // -----------------------------------------------------------------------
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        self.page_header(ui, "Pengaturan Engine", "Atur pemutaran, aturan auto-pause, dan perilaku sistem.", false);
+        self.page_header(ui, "Pengaturan", false);
         ui.add_space(10.0);
         let mut changed = false;
         let mut engine_changed = false;
         let mut autostart_err: Option<String> = None;
-        let mut do_apply = false;
-        let mut do_stop = false;
-        let mons = self.mons.clone();
-        let running = self.running;
-        let busy = self.busy;
-        let names: Vec<String> = (0..mons.len())
-            .map(|m| match self.cfg.assigned.get(m).cloned().flatten() {
-                Some(path) => self.item_name(&path),
-                None => "Kosong".to_string(),
-            })
-            .collect();
-        let assigned_any: Vec<bool> = (0..mons.len())
-            .map(|m| self.cfg.assigned.get(m).cloned().flatten().is_some())
-            .collect();
-        let cfg = &mut self.cfg;
         let mut vol_finished = false;
+        let cfg = &mut self.cfg;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(840.0);
-
-            // Status engine.
-            card(ui, |ui| {
-                let wd = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(vec2(wd, 44.0), Sense::hover());
-                let p = ui.painter().clone();
-                let dot = if running { GREEN } else { SUBTLE };
-                p.circle_filled(pos2(rect.left() + 8.0, rect.center().y), 5.0, a(dot, 60));
-                p.circle_filled(pos2(rect.left() + 8.0, rect.center().y), 3.5, dot);
-                p.text(pos2(rect.left() + 24.0, rect.top() + 2.0), Align2::LEFT_TOP, if running { "Engine aktif" } else { "Engine berhenti" }, fb(16.0), TEXT);
-                p.text(
-                    pos2(rect.left() + 24.0, rect.top() + 25.0),
-                    Align2::LEFT_TOP,
-                    format!("featherpaper {} · {} monitor", env!("CARGO_PKG_VERSION"), mons.len()),
-                    fm(11.5),
-                    MUTED,
-                );
-                let b1 = btn_w(&p, "Terapkan ulang", false, 16.0);
-                let r1 = Rect::from_min_size(pos2(rect.right() - b1, rect.top() + 4.0), vec2(b1, 36.0));
-                if gradient_button_at(ui, r1, Id::new("restart_btn"), "Terapkan ulang", None).clicked() && !busy {
-                    do_apply = true;
-                }
-                let b2 = btn_w(&p, "Hentikan", false, 16.0);
-                let r2 = Rect::from_min_size(pos2(r1.left() - 10.0 - b2, rect.top() + 4.0), vec2(b2, 36.0));
-                if ghost_button_at(ui, r2, Id::new("stop_btn"), "Hentikan", None).clicked() && !busy {
-                    do_stop = true;
-                }
-            });
-
-            card(ui, |ui| {
-                card_header(ui, Ic::Gauge, "Pemutaran & Performa", "Atur cara wallpaper diputar", Some("mpv · hwdec"));
-                engine_changed |= setting_row_choice(
-                    ui,
-                    "Mode skala",
-                    "Cara gambar menyesuaikan layar: isi penuh (dipotong), utuh (ada bingkai), atau diregangkan.",
-                    &[("fill", "Isi"), ("fit", "Utuh"), ("stretch", "Regang")],
-                    &mut cfg.scale,
-                );
-                engine_changed |= setting_row(
-                    ui,
-                    "Hemat RAM",
-                    "Tutup pemutar saat pause lebih dari 10 detik. RAM kembali bebas saat main game; ada jeda sekitar 1 detik dan video mulai dari awal saat lanjut.",
-                    &mut cfg.free_on_pause,
-                );
-                let (ch, fin) = setting_row_slider(
-                    ui,
-                    "Volume suara",
-                    "Senyap secara bawaan. Kalau diaktifkan, suara hanya keluar dari satu monitor (yang pertama).",
-                    &mut cfg.volume,
-                );
-                if ch {
-                    changed = true;
-                }
-                if fin {
-                    vol_finished = true;
-                }
-            });
-
-            card(ui, |ui| {
-                card_header(ui, Ic::Gamepad, "Aturan Auto-Pause", "Hemat daya dan beri GPU penuh untuk game", Some("otomatis"));
-                engine_changed |= setting_row(
-                    ui,
-                    "Pause semua monitor",
-                    "Saat ada jendela fullscreen (game, video), pause semua monitor. Matikan untuk pause hanya monitor yang tertutup.",
-                    &mut cfg.pause_all,
-                );
-                engine_changed |= setting_row(
-                    ui,
-                    "Pause saat memakai baterai",
-                    "Untuk laptop: wallpaper berhenti selama kabel daya dicabut dan lanjut lagi saat dicolok.",
-                    &mut cfg.pause_battery,
-                );
-            });
-
-            card(ui, |ui| {
-                card_header(ui, Ic::Display, "Multi-Monitor", &format!("Terdeteksi {} layar aktif", mons.len()), None);
-                let wd = ui.available_width();
-                let cols = mons.len().min(2).max(1);
-                let gap = 12.0;
-                let bw = (wd - gap * (cols as f32 - 1.0)) / cols as f32;
-                let rows = (mons.len() + cols - 1) / cols;
-                let (area, _) = ui.allocate_exact_size(vec2(wd, rows as f32 * 84.0 + (rows as f32 - 1.0) * gap), Sense::hover());
-                let p = ui.painter().clone();
-                for (m, mon) in mons.iter().enumerate() {
-                    let (r, c) = (m / cols, m % cols);
-                    let rect = Rect::from_min_size(area.min + vec2(c as f32 * (bw + gap), r as f32 * (84.0 + gap)), vec2(bw, 84.0));
-                    p.rect_filled(rect, 12.0, a(Color32::WHITE, 8));
-                    p.rect_stroke(rect, 12.0, Stroke::new(1.0, a(BLUSH, 28)));
-                    let tag = p.layout_no_wrap(format!("Display {}", m + 1), fm(11.5), Color32::from_rgb(0xFF, 0xD9, 0xD6));
-                    let tr = Rect::from_min_size(rect.min + vec2(14.0, 12.0), tag.size() + vec2(16.0, 6.0));
-                    p.rect_filled(tr, 5.0, a(CORAL, 70));
-                    p.galley(tr.min + vec2(8.0, 3.0), tag, TEXT);
-                    p.text(
-                        pos2(tr.right() + 8.0, tr.center().y),
-                        Align2::LEFT_CENTER,
-                        format!("{}x{}{}", mon.w, mon.h, if mon.primary { " · utama" } else { "" }),
-                        fm(11.5),
-                        MUTED,
-                    );
-                    if assigned_any[m] {
-                        p.circle_filled(pos2(rect.right() - 16.0, tr.center().y), 3.5, GREEN);
+            ui.set_max_width(760.0);
+            engine_changed |= setting_row_choice(
+                ui,
+                "Skala",
+                "Cara wallpaper mengisi layar.",
+                &[("fill", "Isi"), ("fit", "Utuh"), ("stretch", "Regang")],
+                &mut cfg.scale,
+            );
+            let (ch, fin) = setting_row_slider(ui, "Volume", "Suara hanya keluar dari monitor pertama.", &mut cfg.volume);
+            if ch {
+                changed = true;
+            }
+            if fin {
+                vol_finished = true;
+            }
+            engine_changed |= setting_row(ui, "Pause semua monitor", "Matikan untuk pause hanya monitor yang tertutup.", &mut cfg.pause_all);
+            engine_changed |= setting_row(ui, "Pause saat pakai baterai", "Untuk laptop.", &mut cfg.pause_battery);
+            engine_changed |= setting_row(ui, "Hemat RAM", "Tutup pemutar saat pause lama. Ada jeda sekitar 1 detik saat lanjut.", &mut cfg.free_on_pause);
+            let mut on = cfg.autostart;
+            if setting_row(ui, "Jalan saat Windows start", "Wallpaper langsung diputar tanpa membuka jendela ini.", &mut on) {
+                match set_autostart(on) {
+                    Ok(()) => {
+                        cfg.autostart = on;
+                        changed = true;
                     }
-                    draw_trunc(&p, pos2(rect.left() + 14.0, rect.top() + 44.0), &names[m], fb(14.0), TEXT, bw - 28.0);
+                    Err(e) => autostart_err = Some(format!("Gagal mengatur autostart: {e}")),
                 }
-                ui.add_space(2.0);
-            });
-
-            card(ui, |ui| {
-                card_header(ui, Ic::Power, "Startup Sistem", "Perilaku saat Windows menyala", None);
-                let mut on = cfg.autostart;
-                if setting_row(
-                    ui,
-                    "Jalan otomatis saat Windows start",
-                    "Wallpaper langsung diputar tanpa membuka jendela ini.",
-                    &mut on,
-                ) {
-                    match set_autostart(on) {
-                        Ok(()) => {
-                            cfg.autostart = on;
-                            changed = true;
-                        }
-                        Err(e) => autostart_err = Some(format!("Gagal mengatur autostart: {e}")),
-                    }
-                }
-            });
+            }
             ui.add_space(24.0);
         });
 
@@ -2037,154 +1591,25 @@ impl App {
         if changed || vol_finished {
             self.save();
         }
-        if do_apply {
-            self.apply();
-        }
-        if do_stop {
-            self.stop();
-        }
     }
 
     // -----------------------------------------------------------------------
-    // Bar bawah
+    // Bar bawah (hanya muncul kalau ada perubahan belum diterapkan)
     // -----------------------------------------------------------------------
 
     fn pending_bar(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_width();
-        let bw = avail.min(860.0);
-        let (full, _) = ui.allocate_exact_size(vec2(avail, 60.0), Sense::hover());
-        let bar = Rect::from_center_size(full.center(), vec2(bw, 56.0));
+        let bw = avail.min(760.0);
+        let (full, _) = ui.allocate_exact_size(vec2(avail, 52.0), Sense::hover());
+        let bar = Rect::from_min_size(full.min + vec2(0.0, 4.0), vec2(bw, 44.0));
         let p = ui.painter().clone();
-        p.rect_filled(bar, 16.0, CARD_HI);
-        p.rect_stroke(bar, 16.0, Stroke::new(1.0, a(PEACH, 70)));
-        draw_icon(&p, pos2(bar.left() + 28.0, bar.center().y), 20.0, Ic::Info, PEACH);
-        draw_trunc(
-            &p,
-            pos2(bar.left() + 52.0, bar.center().y - 9.0),
-            "Perubahan pengaturan belum diterapkan ke engine.",
-            f(13.5),
-            TEXT,
-            bw - 52.0 - 150.0,
-        );
+        p.rect_filled(bar, 12.0, CARD_HI);
+        p.text(pos2(bar.left() + 16.0, bar.center().y), Align2::LEFT_CENTER, "Perubahan belum diterapkan.", f(13.5), TEXT);
         let label = "Terapkan";
         let b = btn_w(&p, label, false, 20.0);
-        let br = Rect::from_center_size(pos2(bar.right() - 16.0 - b / 2.0, bar.center().y), vec2(b, 36.0));
+        let br = Rect::from_center_size(pos2(bar.right() - 8.0 - b / 2.0, bar.center().y), vec2(b, 32.0));
         if gradient_button_at(ui, br, Id::new("apply_pending"), label, None).clicked() {
             self.apply();
-        }
-    }
-
-    fn player_bar(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_width();
-        let bw = avail.min(880.0);
-        let (full, _) = ui.allocate_exact_size(vec2(avail, 70.0), Sense::hover());
-        let bar = Rect::from_center_size(full.center(), vec2(bw, 68.0));
-        let p = ui.painter().clone();
-        for (g, al) in [(10.0, 8u8), (5.0, 14)] {
-            p.rect_filled(bar.expand(g), 22.0 + g, a(Color32::BLACK, al));
-        }
-        p.rect_filled(bar, 20.0, Color32::from_rgb(0x2A, 0x24, 0x28));
-        p.rect_stroke(bar, 20.0, Stroke::new(1.0, a(BLUSH, 44)));
-
-        let focus = self.focus.min(self.n_mon.saturating_sub(1));
-        let cur = self.cfg.assigned.get(focus).cloned().flatten();
-        let name = cur.as_deref().map(|c| self.item_name(c));
-
-        // Kiri: thumbnail kecil + judul.
-        let tr = Rect::from_min_size(bar.left_top() + vec2(12.0, 12.0), vec2(44.0, 44.0));
-        paint_thumb(
-            &p,
-            tr,
-            [10.0; 4],
-            cur.as_deref().and_then(|c| self.thumbs.get(c)),
-            "",
-            name.as_deref().unwrap_or("-"),
-        );
-        let ctrl_left = bar.center().x - 74.0;
-        let tw = (ctrl_left - 16.0 - (tr.right() + 12.0)).max(60.0);
-        draw_trunc(&p, pos2(tr.right() + 12.0, bar.top() + 16.0), name.as_deref().unwrap_or("Belum ada wallpaper"), fb(14.0), TEXT, tw);
-        let sub = if self.running { format!("D{} · Sedang aktif", focus + 1) } else { format!("D{} · Engine berhenti", focus + 1) };
-        draw_trunc(&p, pos2(tr.right() + 12.0, bar.top() + 37.0), &sub, f(12.0), MUTED, tw);
-
-        // Tengah: sebelumnya, play/pause, berikutnya.
-        let cy = bar.center().y;
-        let mut act_prev = false;
-        let mut act_next = false;
-        let mut act_toggle = false;
-        let rp = Rect::from_center_size(pos2(bar.center().x - 52.0, cy), vec2(34.0, 34.0));
-        let resp = ui.interact(rp, Id::new("pl_prev"), Sense::click());
-        hand(ui, &resp);
-        draw_icon(&p, rp.center(), 19.0, Ic::Prev, if resp.hovered() { TEXT } else { MUTED });
-        act_prev = resp.clicked() || act_prev;
-        let rn = Rect::from_center_size(pos2(bar.center().x + 52.0, cy), vec2(34.0, 34.0));
-        let resp = ui.interact(rn, Id::new("pl_next"), Sense::click());
-        hand(ui, &resp);
-        draw_icon(&p, rn.center(), 19.0, Ic::Next, if resp.hovered() { TEXT } else { MUTED });
-        act_next = resp.clicked() || act_next;
-        let rc = Rect::from_center_size(pos2(bar.center().x, cy), vec2(44.0, 44.0));
-        let resp = ui.interact(rc, Id::new("pl_toggle"), Sense::click());
-        hand(ui, &resp);
-        if resp.hovered() {
-            for (g, al) in [(6.0, 18u8), (3.0, 34)] {
-                p.circle_filled(rc.center(), 22.0 + g, a(CORAL, al));
-            }
-        }
-        let pts = rounded_points(rc, [22.0; 4], 10);
-        let (x0, ww) = (rc.left(), rc.width());
-        fill_poly(&p, &pts, None, &|q| lerp_c(GRAD0, CORAL, (q.x - x0) / ww));
-        let ic = if self.busy { Ic::Pause } else if self.running { Ic::Pause } else { Ic::Play };
-        draw_icon(&p, pos2(rc.center().x + if ic == Ic::Play { 1.0 } else { 0.0 }, rc.center().y), 20.0, ic, Color32::WHITE);
-        act_toggle = resp.clicked() || act_toggle;
-
-        // Kanan: pemilih display dan volume.
-        let nsel = self.n_mon.min(4);
-        let seg_w = 38.0 * nsel as f32 + 8.0;
-        let seg = Rect::from_min_size(pos2(bar.right() - 16.0 - seg_w, cy - 17.0), vec2(seg_w, 34.0));
-        if nsel > 1 {
-            p.rect_filled(seg, 10.0, Color32::from_rgb(0x1C, 0x17, 0x1A));
-            p.rect_stroke(seg, 10.0, Stroke::new(1.0, a(BLUSH, 40)));
-            for m in 0..nsel {
-                let r = Rect::from_min_size(seg.min + vec2(4.0 + 38.0 * m as f32, 4.0), vec2(38.0, 26.0));
-                let resp = ui.interact(r, Id::new(("pl_focus", m)), Sense::click());
-                hand(ui, &resp);
-                if m == focus {
-                    p.rect_filled(r, 7.0, a(CORAL, 60));
-                    p.rect_stroke(r, 7.0, Stroke::new(1.0, a(CORAL, 140)));
-                }
-                p.text(r.center(), Align2::CENTER_CENTER, format!("D{}", m + 1), fm(12.0), if m == focus { TEXT } else { MUTED });
-                if resp.clicked() {
-                    self.focus = m;
-                }
-            }
-        }
-        let right_edge = if nsel > 1 { seg.left() - 14.0 } else { bar.right() - 16.0 };
-        if bw >= 760.0 {
-            let sr = Rect::from_center_size(pos2(right_edge - 55.0, cy), vec2(110.0, 28.0));
-            let mut vol = self.cfg.volume;
-            let (ch, fin) = slider_at(ui, sr, Id::new("pl_volume"), &mut vol);
-            if ch {
-                self.cfg.volume = vol;
-            }
-            let ir = Rect::from_center_size(pos2(sr.left() - 14.0, cy), vec2(26.0, 26.0));
-            draw_icon(&p, ir.center(), 19.0, if self.cfg.volume == 0 { Ic::VolumeOff } else { Ic::Volume }, MUTED);
-            if fin {
-                self.save();
-                self.apply();
-            }
-        }
-
-        if act_prev {
-            self.step_wallpaper(-1);
-        }
-        if act_next {
-            self.step_wallpaper(1);
-        }
-        if act_toggle {
-            if self.running {
-                self.stop();
-            } else {
-                self.apply();
-            }
         }
     }
 }
@@ -2207,35 +1632,24 @@ impl eframe::App for App {
             .show(ctx, |ui| self.title_bar(ui, ctx));
 
         egui::SidePanel::left("nav")
-            .exact_width(220.0)
+            .exact_width(190.0)
             .resizable(false)
             .frame(egui::Frame::none().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(12.0, 8.0)))
             .show_separator_line(false)
             .show(ctx, |ui| self.sidebar(ui));
 
-        let bottom_frame = egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 28.0, right: 28.0, top: 4.0, bottom: 14.0 });
-        if self.page == Page::Settings {
-            if self.pending {
-                egui::TopBottomPanel::bottom("bottom")
-                    .exact_height(82.0)
-                    .frame(bottom_frame)
-                    .show_separator_line(false)
-                    .show(ctx, |ui| self.pending_bar(ui));
-            }
-        } else {
+        if self.page == Page::Settings && self.pending {
             egui::TopBottomPanel::bottom("bottom")
-                .exact_height(92.0)
-                .frame(bottom_frame)
+                .exact_height(68.0)
+                .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 32.0, right: 28.0, top: 4.0, bottom: 12.0 }))
                 .show_separator_line(false)
-                .show(ctx, |ui| self.player_bar(ui));
+                .show(ctx, |ui| self.pending_bar(ui));
         }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 32.0, right: 28.0, top: 24.0, bottom: 0.0 }))
             .show(ctx, |ui| match self.page {
-                Page::Library => self.library_page(ui, false),
-                Page::Favorites => self.library_page(ui, true),
-                Page::Displays => self.displays_page(ui),
+                Page::Library => self.library_page(ui),
                 Page::Settings => self.settings_page(ui),
             });
     }
