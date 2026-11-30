@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  # Otomatis: setiap tag yang diawali "beta-v" di-push (contoh: beta-v0.0.1)
+  push:
+    tags:
+      - "beta-v*"
+  # Manual: tombol "Run workflow" di tab Actions (tag dibuat otomatis kalau build sukses)
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Nama tag rilis"
+        required: true
+        default: "beta-v0.0.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Tentukan tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: echo "TAG=${INPUT_TAG:-$GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+
+      - name: Build (release)
+        run: cargo build --release
+
+      - name: Download mpv (build Windows x64 terbaru)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake \
+            --pattern "mpv-x86_64-2*.7z" --dir mpv-dl
+          7z x mpv-dl/*.7z -ompv-dl/out -y
+
+      - name: Kemas
+        shell: bash
+        run: |
+          mkdir -p dist/Featherpaper
+          cp target/release/featherpaper.exe dist/Featherpaper/
+          cp mpv-dl/out/mpv.exe dist/Featherpaper/
+          cp mpv-dl/out/*.dll dist/Featherpaper/ 2>/dev/null || true
+          cp README.md dist/Featherpaper/
+          cd dist
+          7z a -tzip "../Featherpaper-${TAG}-win-x64.zip" Featherpaper
+
+      - name: Buat pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: Featherpaper ${{ env.TAG }}
+          prerelease: true
+          files: Featherpaper-${{ env.TAG }}-win-x64.zip
+          body: |
+            Prototipe awal (beta). Belum stabil.
+
+            **Cara pakai**
+            1. Ekstrak zip.
+            2. Seret file video (mp4/webm) ke `featherpaper.exe`, atau jalankan:
+               `featherpaper.exe C:\path\video.mp4`
+            3. Ctrl+C di jendela console untuk keluar.
+
+            Opsi: `--pause-all` untuk pause semua monitor saat ada fullscreen.
+
+            Berisi `mpv.exe` (build dari shinchiro/mpv-winbuild-cmake) untuk memutar video.
