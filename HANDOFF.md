@@ -1,6 +1,6 @@
 # Handoff: Featherpaper (live wallpaper Windows yang sangat ringan)
 
-Terakhir diperbarui: 30 Nov 2026. Status: **v0.1.0 ditulis, BELUM dikompilasi/diuji** (disusun tanpa toolchain Windows). Langkah pertama: push, jalankan GitHub Actions, perbaiki error kompilasi kalau ada (kode UI memakai eframe/egui 0.29, rfd 0.15, winreg 0.52, windows 0.58).
+Terakhir diperbarui: 30 Nov 2026. Status: **v0.1.0 ditulis, BELUM dikompilasi/diuji** (disusun tanpa toolchain Windows). Langkah pertama: push, jalankan GitHub Actions, perbaiki error kompilasi kalau ada (kode UI memakai eframe/egui 0.29, rfd 0.15, winreg 0.52, windows 0.58). UI memakai title bar buatan sendiri (minimize/maximize/tutup digambar di egui, `with_decorations(false)`); kalau tepi jendela tidak bisa di-resize, tambahkan ViewportCommand::BeginResize.
 
 ## Yang baru di v0.1.0
 - Installer Inno Setup (`installer/featherpaper.iss`), default `{commonpf32}\Featherpaper` = `C:\Program Files (x86)\Featherpaper`, butuh admin. Tugas opsional: ikon desktop, autostart. Hasil rilis hanya `Featherpaper-Setup-<versi>.exe` (tidak ada zip portabel lagi).

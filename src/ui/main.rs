@@ -279,15 +279,6 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                self.icon.id(),
-                Vec2::splat(30.0),
-            )));
-            ui.label(RichText::new("Featherpaper").size(18.0).strong());
-        });
-        ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(MUTED));
-        ui.add_space(16.0);
         for (page, label) in [
             (Page::Library, "Library"),
             (Page::Displays, "Displays"),
@@ -539,6 +530,62 @@ fn setting_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
+/// Tombol jendela buatan sendiri: 0 = minimize, 1 = maximize, 2 = tutup.
+fn caption_button(ui: &mut egui::Ui, kind: u8) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 40.0), egui::Sense::click());
+    if resp.hovered() {
+        let fill = if kind == 2 { Color32::from_rgb(0xC4, 0x2B, 0x3A) } else { Color32::from_rgb(0x3A, 0x30, 0x34) };
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    let c = rect.center();
+    let st = Stroke::new(1.3, TEXT);
+    let p = ui.painter();
+    match kind {
+        0 => p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], st),
+        1 => p.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(10.0)), 1.0, st),
+        _ => {
+            p.line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], st);
+            p.line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(5.0, -5.0)], st);
+        }
+    }
+    resp
+}
+
+impl App {
+    fn title_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
+        // Area seret: seluruh bar (tombol di atasnya mengambil klik lebih dulu).
+        let drag = ui.interact(ui.max_rect(), egui::Id::new("titlebar_drag"), egui::Sense::click_and_drag());
+        if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+
+        ui.horizontal_centered(|ui| {
+            ui.add_space(12.0);
+            ui.add(egui::Image::new(egui::load::SizedTexture::new(self.icon.id(), Vec2::splat(22.0))));
+            ui.label(RichText::new("Featherpaper").strong());
+            ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(MUTED));
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                if caption_button(ui, 2).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if caption_button(ui, 1).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+                if caption_button(ui, 0).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+            });
+        });
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Seret-lepas file ke jendela = tambah ke library.
@@ -546,6 +593,11 @@ impl eframe::App for App {
         for p in dropped {
             self.add_path(p);
         }
+
+        egui::TopBottomPanel::top("title")
+            .exact_height(40.0)
+            .frame(egui::Frame::none().fill(Color32::from_rgb(0x10, 0x0D, 0x0F)))
+            .show(ctx, |ui| self.title_bar(ui, ctx));
 
         egui::SidePanel::left("nav")
             .exact_width(190.0)
@@ -574,6 +626,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Featherpaper")
+            .with_decorations(false) // title bar digambar sendiri (lihat title_bar)
             .with_inner_size([1000.0, 660.0])
             .with_min_inner_size([760.0, 480.0])
             .with_icon(egui::IconData { rgba, width: w as u32, height: h as u32 }),
