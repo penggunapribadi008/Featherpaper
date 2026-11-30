@@ -12,16 +12,25 @@ Unduh `Featherpaper-Setup-<versi>.exe` dari halaman Releases lalu jalankan. Defa
 ## Pakai
 
 1. Buka **Featherpaper** dari Start Menu.
-2. Seret file video/GIF/gambar ke jendela (atau klik *+ Tambah wallpaper*).
-3. Di kartu wallpaper, klik **D1 / D2** untuk memilih monitornya (urut dari kiri ke kanan), lalu **Terapkan**.
-4. Menutup jendela tidak menghentikan wallpaper. Klik **Hentikan** untuk mematikannya, atau klik kanan ikon Featherpaper di tray (pojok kanan bawah) lalu pilih Keluar. Menu tray juga punya Pause wallpaper dan Buka Featherpaper.
+2. Seret file video/GIF/gambar ke jendela (atau klik *Tambah Wallpaper*).
+3. Arahkan kursor ke kartu wallpaper, lalu klik **D1 / D2** (monitor, urut dari kiri ke kanan) atau **Semua**. Wallpaper langsung diterapkan.
+4. Bar player di bawah: ganti wallpaper sebelumnya/berikutnya untuk monitor terpilih, hentikan/jalankan engine, atur volume.
+5. Tandai wallpaper favorit dengan ikon hati; lihat semuanya di halaman **Favorites**. Pakai chip filter (Video/GIF/Gambar) dan kotak pencarian untuk menyaring.
+6. Menutup jendela tidak menghentikan wallpaper. Hentikan lewat tombol di bar player, atau klik kanan ikon Featherpaper di tray lalu pilih Keluar. Menu tray juga punya Pause wallpaper dan Buka Featherpaper.
 
-Pengaturan (halaman Settings):
-- Pause semua monitor saat ada fullscreen (default: hanya monitor yang tertutup).
+Halaman **Settings** (perubahan engine berlaku setelah klik *Terapkan*):
+- Mode skala: Isi (dipotong), Utuh (ada bingkai), Regang.
 - Hemat RAM: tutup pemutar saat pause lebih dari 10 detik.
+- Volume suara (senyap secara bawaan; suara hanya keluar dari monitor pertama).
+- Pause semua monitor saat ada fullscreen (default: hanya monitor yang tertutup).
+- Pause saat laptop memakai baterai.
 - Jalan otomatis saat Windows start.
 
 Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.
+
+### Font (opsional)
+
+UI memakai Segoe UI bawaan Windows. Untuk tampilan persis desain, taruh `PlusJakartaSans-Regular.ttf` dan `PlusJakartaSans-SemiBold.ttf` (versi static, bukan variable) di folder `assets/fonts/` repo; workflow akan menyalinnya ke folder `fonts` di samping exe.
 
 ## Cara kerja
 

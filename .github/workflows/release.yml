@@ -54,6 +54,11 @@ jobs:
           cp mpv-dl/out/mpv.exe stage/
           cp mpv-dl/out/*.dll stage/ 2>/dev/null || true
           cp README.md stage/
+          # Font opsional (Plus Jakarta Sans): taruh file .ttf di assets/fonts/ lalu ikut terpasang.
+          if ls assets/fonts/*.ttf >/dev/null 2>&1; then
+            mkdir -p stage/fonts
+            cp assets/fonts/*.ttf stage/fonts/
+          fi
 
       - name: Build installer (Inno Setup)
         shell: pwsh

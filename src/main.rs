@@ -1,4 +1,4 @@
-// Featherpaper engine 0.1.2
+// Featherpaper engine 0.2.0
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
@@ -7,7 +7,8 @@
 //      (fullscreen exclusive dan borderless diperlakukan sama).
 //
 // Pemakaian:
-//   featherpaper.exe <wallpaper-monitor-1> [<wallpaper-monitor-2> ...] [--pause-all] [--free-on-pause] [--mpv C:\path\mpv.exe]
+//   featherpaper.exe <wallpaper-monitor-1> [<wallpaper-monitor-2> ...] [--pause-all] [--free-on-pause]
+//                    [--pause-battery] [--scale fill|fit|stretch] [--volume 0-100] [--mpv C:\path\mpv.exe]
 //   Satu file untuk satu monitor (urut dari kiri ke kanan). "-" = monitor itu dikosongkan.
 //   Kalau file lebih sedikit dari monitor, file terakhir dipakai untuk sisanya.
 //   Biasanya dijalankan oleh featherpaper-ui.exe, bukan manual.
@@ -29,6 +30,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
@@ -216,6 +218,25 @@ struct Wall {
     paused: bool,
     /// Sejak kapan wallpaper ini pause (untuk --free-on-pause).
     paused_since: Option<Instant>,
+    opts: PlayOpts,
+}
+
+/// Opsi pemutaran yang sama untuk tiap monitor (kecuali suara: hanya satu monitor).
+#[derive(Clone)]
+struct PlayOpts {
+    /// "fill" (isi penuh, sisi dipotong), "fit" (utuh, ada bingkai hitam), "stretch" (diregangkan).
+    scale: String,
+    volume: u32,
+    /// Hanya satu monitor yang mengeluarkan suara.
+    audio: bool,
+}
+
+/// True kalau laptop sedang memakai baterai (tidak tercolok).
+fn on_battery() -> bool {
+    unsafe {
+        let mut st = SYSTEM_POWER_STATUS::default();
+        GetSystemPowerStatus(&mut st).is_ok() && st.ACLineStatus == 0
+    }
 }
 
 impl Wall {
@@ -239,9 +260,9 @@ impl Wall {
     }
 }
 
-fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str) -> std::io::Result<Child> {
-    Command::new(mpv)
-        .arg(format!("--wid={}", hwnd.0 as isize))
+fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str, opts: &PlayOpts) -> std::io::Result<Child> {
+    let mut cmd = Command::new(mpv);
+    cmd.arg(format!("--wid={}", hwnd.0 as isize))
         .arg(format!("--input-ipc-server={}", pipe))
         .args([
             // Pangkas fitur mpv yang tidak dipakai wallpaper.
@@ -252,9 +273,7 @@ fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str) -> std::io::Res
             "--cache=no",
             "--loop-file=inf",
             "--image-display-duration=inf", // gambar diam tetap tampil
-            "--no-audio",
             "--hwdec=auto-safe",
-            "--panscan=1.0", // mode "fill": isi penuh, sisi berlebih dipotong
             "--osc=no",
             "--osd-level=0",
             "--input-default-bindings=no",
@@ -269,8 +288,24 @@ fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str) -> std::io::Res
             "--cscale=bilinear",
             "--demuxer-max-bytes=16MiB",
             "--demuxer-max-back-bytes=4MiB",
-        ])
-        .arg(video)
+        ]);
+    match opts.scale.as_str() {
+        "fit" => {
+            cmd.arg("--panscan=0.0");
+        }
+        "stretch" => {
+            cmd.args(["--panscan=0.0", "--keepaspect=no"]);
+        }
+        _ => {
+            cmd.arg("--panscan=1.0"); // fill: isi penuh, sisi berlebih dipotong
+        }
+    }
+    if opts.audio {
+        cmd.arg(format!("--volume={}", opts.volume.min(100)));
+    } else {
+        cmd.arg("--no-audio");
+    }
+    cmd.arg(video)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -451,6 +486,9 @@ fn main() {
     let mut videos: Vec<String> = Vec::new();
     let mut pause_all = false;
     let mut free_on_pause = false;
+    let mut pause_battery = false;
+    let mut scale = String::from("fill");
+    let mut volume: u32 = 0;
     let mut mpv_arg: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
@@ -458,13 +496,16 @@ fn main() {
         match a.as_str() {
             "--pause-all" => pause_all = true,
             "--free-on-pause" => free_on_pause = true,
+            "--pause-battery" => pause_battery = true,
+            "--scale" => scale = args.next().unwrap_or_else(|| "fill".into()),
+            "--volume" => volume = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--mpv" => mpv_arg = args.next(),
             _ => videos.push(a),
         }
     }
 
     if videos.is_empty() {
-        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
+        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--pause-battery] [--scale fill|fit|stretch] [--volume 0-100] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
         return;
     }
 
@@ -538,6 +579,7 @@ fn main() {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
 
+        let mut audio_given = false;
         for (i, m) in monitors.iter().enumerate() {
             let video = videos[i.min(videos.len() - 1)].clone();
             if video == "-" {
@@ -566,8 +608,12 @@ fn main() {
             };
 
             let pipe = format!(r"\\.\pipe\featherpaper-{}", i);
-            match spawn_mpv(&mpv, &video, hwnd, &pipe) {
+            let opts = PlayOpts { scale: scale.clone(), volume, audio: volume > 0 && !audio_given };
+            match spawn_mpv(&mpv, &video, hwnd, &pipe, &opts) {
                 Ok(child) => {
+                    if opts.audio {
+                        audio_given = true;
+                    }
                     assign_job(job, &child);
                     println!(
                         "[Monitor {}] {}x{} -> mpv jalan (pid {})",
@@ -576,7 +622,7 @@ fn main() {
                         m.bottom - m.top,
                         child.id()
                     );
-                    walls.push(Wall { index: i, hwnd, video, child: Some(child), pipe, paused: false, paused_since: None });
+                    walls.push(Wall { index: i, hwnd, video, child: Some(child), pipe, paused: false, paused_since: None, opts });
                 }
                 Err(e) => {
                     eprintln!("[Monitor {}] gagal menjalankan mpv ({}): {e}", i + 1, mpv.display());
@@ -616,6 +662,7 @@ fn main() {
             if pause_all { "semua monitor" } else { "per monitor" },
             if free_on_pause { ", tutup mpv saat pause lama (--free-on-pause)" } else { "" }
         );
+        println!("Skala: {scale}, suara: {}, pause saat baterai: {}", if volume > 0 { format!("{volume}%") } else { "mati".into() }, if pause_battery { "ya" } else { "tidak" });
 
         let mut last = Instant::now() - Duration::from_secs(10);
         let mut changed_count = 0u32;
@@ -669,9 +716,11 @@ fn main() {
                 break 'main;
             }
             let manual = MANUAL_PAUSE.load(Ordering::Relaxed);
+            let battery = pause_battery && on_battery();
 
             for wall in walls.iter_mut() {
                 let want_pause = manual
+                    || battery
                     || if pause_all {
                         any_covered
                     } else {
@@ -681,7 +730,7 @@ fn main() {
                 // Proses mpv sedang ditutup: jalankan lagi begitu tidak ada lagi yang menutupi.
                 if wall.child.is_none() {
                     if !want_pause {
-                        match spawn_mpv(&mpv, &wall.video, wall.hwnd, &wall.pipe) {
+                        match spawn_mpv(&mpv, &wall.video, wall.hwnd, &wall.pipe, &wall.opts) {
                             Ok(child) => {
                                 assign_job(job, &child);
                                 wall.child = Some(child);
@@ -707,7 +756,7 @@ fn main() {
                         } else {
                             covered.get(wall.index).and_then(|c| c.as_ref())
                         };
-                        let by = by_ref.cloned().unwrap_or_else(|| "pause manual".into());
+                        let by = by_ref.cloned().unwrap_or_else(|| (if battery { "daya baterai" } else { "pause manual" }).to_string());
                         println!("[Monitor {}] PAUSE  (ditutup: {})", wall.index + 1, by);
                     } else {
                         println!("[Monitor {}] RESUME", wall.index + 1);
