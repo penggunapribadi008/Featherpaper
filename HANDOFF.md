@@ -1,6 +1,6 @@
 # Handoff: Featherpaper (live wallpaper Windows yang sangat ringan)
 
-Terakhir diperbarui: 30 Nov 2026. Status: **prototipe beta-v0.0.1 sudah jalan di PC pengguna dan sudah diukur.**
+Terakhir diperbarui: 30 Nov 2026. Status: beta-v0.0.1 sudah jalan dan diukur; **kode v0.0.2 sudah ditulis tapi BELUM dikompilasi/diuji** (disusun tanpa toolchain Windows). Build lewat GitHub Actions dulu dan perbaiki kalau ada error.
 
 > Di chat baru, minta pengguna meng-upload `src/main.rs` dan `.github/workflows/release.yml` dari repo GitHub-nya, karena file buatan chat sebelumnya tidak ikut terbawa.
 
@@ -59,7 +59,10 @@ Lingkungan uji pengguna: Windows 10 (build 19045), 2 monitor 1920x1080.
 9. GIF tidak bisa hardware decoding; GIF besar bisa menaikkan CPU. Saran: konversi ke mp4/webm.
 10. Belum ada batas FPS, UI, tray, library, pengaturan, jalan otomatis saat Windows start.
 
-## Usulan v0.0.2 (belum dikerjakan; pengguna sempat diminta konfirmasi)
+## v0.0.2 (kode sudah ditulis, belum diuji)
+Dikerjakan: opsi mpv dipangkas (--no-config, --load-scripts=no, --ytdl=no, --sid=no, --cache=no), `--free-on-pause` (tutup mpv setelah pause 10 dtk, jalan ulang saat resume), teks log memakai judul monitor yang benar, console menunggu Enter saat error/tanpa argumen, versi 0.0.2. Perlu diukur ulang oleh pengguna.
+
+Rencana awal (sebelum dikerjakan):
 - Pangkas opsi mpv (matikan config, script, ytdl, cache yang tidak dipakai) lalu ukur ulang.
 - Opsi `--free-on-pause`: tutup proses mpv saat pause lama (RAM kembali ~150 MB saat main game), jalankan lagi saat resume. Konsekuensi: jeda sekitar sedetik dan animasi mulai dari awal.
 - Perbaiki teks log (judul jendela untuk monitor yang benar).

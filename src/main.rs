@@ -1,4 +1,4 @@
-// Featherpaper prototype 0.0.1
+// Featherpaper prototype 0.0.2
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
@@ -7,7 +7,7 @@
 //      (fullscreen exclusive dan borderless diperlakukan sama).
 //
 // Pemakaian:
-//   featherpaper.exe C:\path\video.mp4 [--pause-all] [--mpv C:\path\mpv.exe]
+//   featherpaper.exe C:\path\video.mp4 [--pause-all] [--free-on-pause] [--mpv C:\path\mpv.exe]
 //
 // Catatan: mpv.exe dicari di folder yang sama dengan featherpaper.exe, lalu di PATH.
 
@@ -41,8 +41,21 @@ const IGNORED_CLASSES: &[&str] = &[
     "CEF-OSC-WIDGET",
 ];
 
+/// Dengan --free-on-pause: berapa lama wallpaper harus pause sebelum proses mpv ditutup.
+const FREE_AFTER: Duration = Duration::from_secs(10);
+
 static DIRTY: AtomicBool = AtomicBool::new(true);
 static QUIT: AtomicBool = AtomicBool::new(false);
+
+/// Cetak pesan error lalu tunggu Enter, supaya jendela console tidak langsung menutup
+/// (penting kalau exe dibuka dengan klik ganda).
+fn fail(msg: &str) {
+    eprintln!("{msg}");
+    eprintln!();
+    eprintln!("Tekan Enter untuk menutup...");
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+}
 
 // ---------------------------------------------------------------------------
 // Pemutar (satu mpv per monitor)
@@ -51,9 +64,12 @@ static QUIT: AtomicBool = AtomicBool::new(false);
 struct Wall {
     index: usize,
     hwnd: HWND,
-    child: Child,
+    /// None = proses mpv sedang ditutup (mode --free-on-pause) untuk membebaskan RAM.
+    child: Option<Child>,
     pipe: String,
     paused: bool,
+    /// Sejak kapan wallpaper ini pause (untuk --free-on-pause).
+    paused_since: Option<Instant>,
 }
 
 impl Wall {
@@ -82,6 +98,12 @@ fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str) -> std::io::Res
         .arg(format!("--wid={}", hwnd.0 as isize))
         .arg(format!("--input-ipc-server={}", pipe))
         .args([
+            // Pangkas fitur mpv yang tidak dipakai wallpaper.
+            "--no-config",
+            "--load-scripts=no",
+            "--ytdl=no",
+            "--sid=no",
+            "--cache=no",
             "--loop-file=inf",
             "--no-audio",
             "--hwdec=auto-safe",
@@ -281,19 +303,21 @@ unsafe extern "system" fn on_event(
 fn main() {
     let mut video: Option<String> = None;
     let mut pause_all = false;
+    let mut free_on_pause = false;
     let mut mpv_arg: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--pause-all" => pause_all = true,
+            "--free-on-pause" => free_on_pause = true,
             "--mpv" => mpv_arg = args.next(),
             _ => video = Some(a),
         }
     }
 
     let Some(video) = video else {
-        eprintln!("Pemakaian: featherpaper.exe <video> [--pause-all] [--mpv <path ke mpv.exe>]");
+        fail("Pemakaian: featherpaper.exe <video> [--pause-all] [--free-on-pause] [--mpv <path ke mpv.exe>]\n\nTips: seret file video (mp4/webm) ke featherpaper.exe.");
         return;
     };
 
@@ -321,7 +345,7 @@ fn main() {
 
         monitors = list_monitors();
         if monitors.is_empty() {
-            eprintln!("Tidak ada monitor terdeteksi.");
+            fail("Tidak ada monitor terdeteksi.");
             return;
         }
 
@@ -372,7 +396,7 @@ fn main() {
                         m.bottom - m.top,
                         child.id()
                     );
-                    walls.push(Wall { index: i, hwnd, child, pipe, paused: false });
+                    walls.push(Wall { index: i, hwnd, child: Some(child), pipe, paused: false, paused_since: None });
                 }
                 Err(e) => {
                     eprintln!("[Monitor {}] gagal menjalankan mpv ({}): {e}", i + 1, mpv.display());
@@ -382,7 +406,7 @@ fn main() {
         }
 
         if walls.is_empty() {
-            eprintln!("Tidak ada wallpaper yang berjalan. Pastikan mpv.exe ada dan path video benar.");
+            fail("Tidak ada wallpaper yang berjalan. Pastikan mpv.exe ada dan path video benar.");
             return;
         }
 
@@ -408,8 +432,9 @@ fn main() {
 
         println!("Featherpaper jalan. Tekan Ctrl+C untuk keluar.");
         println!(
-            "Mode pause: {}",
-            if pause_all { "semua monitor" } else { "per monitor" }
+            "Mode pause: {}{}",
+            if pause_all { "semua monitor" } else { "per monitor" },
+            if free_on_pause { ", tutup mpv saat pause lama (--free-on-pause)" } else { "" }
         );
 
         let mut last = Instant::now() - Duration::from_secs(10);
@@ -448,19 +473,54 @@ fn main() {
                 } else {
                     covered[wall.index].is_some()
                 };
+
+                // Proses mpv sedang ditutup: jalankan lagi begitu tidak ada lagi yang menutupi.
+                if wall.child.is_none() {
+                    if !want_pause {
+                        match spawn_mpv(&mpv, &video, wall.hwnd, &wall.pipe) {
+                            Ok(child) => {
+                                wall.child = Some(child);
+                                wall.paused = false;
+                                wall.paused_since = None;
+                                println!("[Monitor {}] RESUME (mpv dijalankan ulang)", wall.index + 1);
+                            }
+                            Err(e) => eprintln!(
+                                "[Monitor {}] gagal menjalankan ulang mpv: {e}",
+                                wall.index + 1
+                            ),
+                        }
+                    }
+                    continue;
+                }
+
                 let before = wall.paused;
                 if wall.set_paused(want_pause) && before != wall.paused {
                     if wall.paused {
-                        let by = covered
-                            .iter()
-                            .flatten()
-                            .next()
-                            .cloned()
-                            .unwrap_or_default();
+                        // Judul jendela penutup untuk monitor yang benar.
+                        let by_ref: Option<&String> = if pause_all {
+                            covered.iter().flatten().next()
+                        } else {
+                            covered[wall.index].as_ref()
+                        };
+                        let by = by_ref.cloned().unwrap_or_default();
                         println!("[Monitor {}] PAUSE  (ditutup: {})", wall.index + 1, by);
                     } else {
                         println!("[Monitor {}] RESUME", wall.index + 1);
                     }
+                }
+
+                // Hitung lama pause; tutup mpv kalau sudah lama (hanya dengan --free-on-pause).
+                if wall.paused {
+                    let since = *wall.paused_since.get_or_insert_with(Instant::now);
+                    if free_on_pause && since.elapsed() >= FREE_AFTER {
+                        if let Some(mut c) = wall.child.take() {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                        }
+                        println!("[Monitor {}] mpv ditutup (RAM dibebaskan)", wall.index + 1);
+                    }
+                } else {
+                    wall.paused_since = None;
                 }
             }
         }
@@ -468,8 +528,10 @@ fn main() {
         // Bersihkan.
         println!("Keluar...");
         for wall in walls.iter_mut() {
-            let _ = wall.child.kill();
-            let _ = wall.child.wait();
+            if let Some(c) = wall.child.as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
             let _ = DestroyWindow(wall.hwnd);
         }
     }

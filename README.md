@@ -14,6 +14,7 @@ featherpaper.exe C:\path\video.mp4
 
 Opsi:
 - `--pause-all` : pause semua monitor kalau ada jendela fullscreen (default: pause per monitor)
+- `--free-on-pause` : tutup proses mpv kalau pause lebih dari 10 detik (RAM dibebaskan, ~70 MB per monitor), dijalankan lagi saat resume. Konsekuensi: jeda sekitar sedetik dan video mulai dari awal.
 - `--mpv <path>` : pakai mpv.exe dari lokasi lain
 
 Tekan Ctrl+C di jendela console untuk keluar.

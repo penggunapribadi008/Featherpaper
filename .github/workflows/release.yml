@@ -73,6 +73,6 @@ jobs:
                `featherpaper.exe C:\path\video.mp4`
             3. Ctrl+C di jendela console untuk keluar.
 
-            Opsi: `--pause-all` untuk pause semua monitor saat ada fullscreen.
+            Opsi: `--pause-all` untuk pause semua monitor saat ada fullscreen; `--free-on-pause` untuk menutup mpv (membebaskan RAM) saat pause lama.
 
             Berisi `mpv.exe` (build dari shinchiro/mpv-winbuild-cmake) untuk memutar video.
