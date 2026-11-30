@@ -1,17 +1,14 @@
 name: Release
 
+# Nama tag dibuat otomatis dari versi di Cargo.toml: beta-v<versi>
+# Contoh: version = "0.0.1" -> tag beta-v0.0.1
 on:
-  # Otomatis: setiap tag yang diawali "beta-v" di-push (contoh: beta-v0.0.1)
+  # Manual: Actions -> Release -> Run workflow (tag dibuat otomatis kalau build sukses)
+  workflow_dispatch:
+  # Otomatis: push tag beta-v* (harus sama dengan versi di Cargo.toml)
   push:
     tags:
       - "beta-v*"
-  # Manual: tombol "Run workflow" di tab Actions (tag dibuat otomatis kalau build sukses)
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Nama tag rilis"
-        required: true
-        default: "beta-v0.0.1"
 
 permissions:
   contents: write
@@ -23,11 +20,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Tentukan tag
+      - name: Tentukan tag dari versi Cargo.toml
         shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: echo "TAG=${INPUT_TAG:-$GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          TAG="beta-v${VERSION}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Versi: ${VERSION} -> tag: ${TAG}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${TAG}" ]; then
+            echo "::error::Tag '${GITHUB_REF_NAME}' tidak sama dengan versi di Cargo.toml (${TAG}). Samakan dulu."
+            exit 1
+          fi
 
       - name: Build (release)
         run: cargo build --release

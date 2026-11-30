@@ -108,6 +108,11 @@ fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str) -> std::io::Res
         .spawn()
 }
 
+/// Window procedure untuk jendela wallpaper: cukup serahkan semuanya ke Windows.
+unsafe extern "system" fn wall_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
 // ---------------------------------------------------------------------------
 // Menempelkan jendela ke belakang ikon desktop (WorkerW)
 // ---------------------------------------------------------------------------
@@ -324,7 +329,7 @@ fn main() {
         let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap().into();
 
         let wc = WNDCLASSW {
-            lpfnWndProc: Some(DefWindowProcW),
+            lpfnWndProc: Some(wall_proc),
             hInstance: hinst,
             lpszClassName: w!("FeatherpaperWall"),
             ..Default::default()
