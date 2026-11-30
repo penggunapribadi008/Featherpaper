@@ -251,6 +251,135 @@ fn spawn_thumbs(paths: Vec<String>, ctx: egui::Context) {
 // Aplikasi
 // ---------------------------------------------------------------------------
 
+/// Buang karakter yang tidak ada di font (emoji, simbol) dan rapikan spasi.
+fn clean_name(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_ascii_punctuation() || *c == ' ')
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shorten(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        s.chars().take(max.saturating_sub(1)).collect::<String>() + "…"
+    } else {
+        s.to_string()
+    }
+}
+
+fn file_info(path: &str) -> String {
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_uppercase())
+        .unwrap_or_default();
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let mb = m.len() as f64 / 1_048_576.0;
+            if mb >= 1.0 {
+                format!("{ext} · {mb:.0} MB")
+            } else {
+                format!("{ext} · {:.0} KB", m.len() as f64 / 1024.0)
+            }
+        }
+        Err(_) => ext,
+    }
+}
+
+type Thumb = (egui::TextureHandle, f32, f32);
+
+/// Gambar thumbnail (dipotong tengah supaya pas) atau kotak berwarna dengan label kalau belum ada.
+fn paint_thumb(ui: &egui::Ui, rect: egui::Rect, thumb: Option<&Thumb>, label: &str, seed: &str) {
+    let hue = seed.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let c1 = Color32::from_rgb(70 + (hue % 60) as u8, 40 + (hue / 7 % 40) as u8, 55 + (hue / 13 % 50) as u8);
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, c1);
+    match thumb {
+        Some((tex, tw, th)) => {
+            let target = rect.width() / rect.height();
+            let (mut u, mut v) = (1.0f32, 1.0f32);
+            if tw / th > target {
+                u = target * th / tw;
+            } else {
+                v = tw / (target * th);
+            }
+            let uv = egui::Rect::from_min_max(
+                egui::pos2(0.5 - u / 2.0, 0.5 - v / 2.0),
+                egui::pos2(0.5 + u / 2.0, 0.5 + v / 2.0),
+            );
+            p.image(tex.id(), rect, uv, Color32::WHITE);
+        }
+        None => {
+            p.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(18.0),
+                Color32::from_white_alpha(200),
+            );
+        }
+    }
+}
+
+/// Lencana kecil di atas thumbnail ("Display 1"). Mengembalikan lebarnya.
+fn paint_pill(ui: &egui::Ui, pos: egui::Pos2, text: &str) -> f32 {
+    let p = ui.painter();
+    let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(12.0), PEACH);
+    let size = g.size() + Vec2::new(14.0, 6.0);
+    p.rect_filled(egui::Rect::from_min_size(pos, size), size.y / 2.0, Color32::from_black_alpha(190));
+    p.galley(pos + Vec2::new(7.0, 3.0), g, PEACH);
+    size.x
+}
+
+/// Saklar geser (pengganti checkbox).
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let bg = if *on { CORAL } else { Color32::from_rgb(0x3A, 0x32, 0x36) };
+    ui.painter().rect_filled(rect, 11.0, bg);
+    let cx = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
+    ui.painter().circle_filled(egui::pos2(cx, rect.center().y), 8.0, Color32::WHITE);
+    resp
+}
+
+/// Satu baris pengaturan: judul + penjelasan di kiri, saklar di kanan.
+fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, on: &mut bool) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width() - 60.0);
+            ui.label(RichText::new(title).size(15.0));
+            ui.label(RichText::new(desc).size(12.5).color(MUTED));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if toggle(ui, on).changed() {
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+/// Kartu pengaturan dengan judul kecil di atasnya.
+fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.label(RichText::new(title.to_uppercase()).size(12.0).color(PEACH));
+    egui::Frame::none()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .rounding(12.0)
+        .inner_margin(16.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+    ui.add_space(8.0);
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Library,
@@ -268,6 +397,8 @@ struct App {
     ctx: egui::Context,
     /// Cache thumbnail: path wallpaper -> (tekstur, lebar, tinggi).
     thumbs: HashMap<String, (egui::TextureHandle, f32, f32)>,
+    /// Teks info per file, mis. "MP4 · 48 MB".
+    info: HashMap<String, String>,
 }
 
 fn decode_icon() -> (Vec<u8>, usize, usize) {
@@ -282,8 +413,8 @@ fn setup_style(ctx: &egui::Context) {
     v.window_fill = CARD;
     v.extreme_bg_color = Color32::from_rgb(0x10, 0x0D, 0x0F);
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = CORAL;
-    v.selection.stroke = Stroke::new(1.0, TEXT);
+    v.selection.bg_fill = Color32::from_rgb(0x5E, 0x2B, 0x35);
+    v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(0xFF, 0xB2, 0xB7));
     v.hyperlink_color = PEACH;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
     v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x33, 0x2B, 0x2F);
@@ -324,12 +455,16 @@ impl App {
             icon,
             ctx: cc.egui_ctx.clone(),
             thumbs: HashMap::new(),
+            info: HashMap::new(),
         }
     }
 
     /// Muat thumbnail yang sudah jadi ke tekstur (dipanggil tiap frame; murah kalau sudah ada).
     fn load_thumbs(&mut self) {
         for item in &self.cfg.library {
+            if !self.info.contains_key(&item.path) {
+                self.info.insert(item.path.clone(), file_info(&item.path));
+            }
             if self.thumbs.contains_key(&item.path) {
                 continue;
             }
@@ -418,30 +553,58 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
         for (page, label) in [
             (Page::Library, "Library"),
             (Page::Displays, "Displays"),
             (Page::Settings, "Settings"),
         ] {
             let selected = self.page == page;
-            let btn = egui::Button::new(RichText::new(label).size(15.0))
-                .fill(if selected { Color32::from_rgb(0x4A, 0x2A, 0x31) } else { Color32::TRANSPARENT })
-                .min_size(Vec2::new(ui.available_width(), 34.0));
-            if ui.add(btn).clicked() {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), egui::Sense::click());
+            let p = ui.painter();
+            if selected {
+                p.rect_filled(rect, 8.0, Color32::from_rgb(0x3A, 0x20, 0x27));
+                p.rect_filled(
+                    egui::Rect::from_min_size(rect.left_center() - Vec2::new(0.0, 9.0), Vec2::new(3.0, 18.0)),
+                    1.5,
+                    CORAL,
+                );
+            } else if resp.hovered() {
+                p.rect_filled(rect, 8.0, Color32::from_rgb(0x26, 0x20, 0x23));
+            }
+            p.text(
+                egui::pos2(rect.left() + 16.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(15.0),
+                if selected { TEXT } else { MUTED },
+            );
+            if resp.clicked() {
                 self.page = page;
             }
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                ui.painter().circle_filled(
-                    rect.center(),
-                    4.0,
-                    if self.running { CORAL } else { Color32::from_rgb(0x7E, 0x71, 0x76) },
-                );
-                ui.label(if self.running { "Engine aktif" } else { "Engine berhenti" });
-            });
+            ui.add_space(4.0);
+            egui::Frame::none()
+                .fill(CARD)
+                .stroke(Stroke::new(1.0, BORDER))
+                .rounding(10.0)
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(
+                            rect.center(),
+                            4.0,
+                            if self.running { CORAL } else { Color32::from_rgb(0x7E, 0x71, 0x76) },
+                        );
+                        ui.label(if self.running { "Engine aktif" } else { "Engine berhenti" });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{} monitor", self.n_mon)).size(12.0).color(MUTED));
+                        });
+                    });
+                });
         });
     }
 
@@ -492,10 +655,11 @@ impl App {
 
     fn library_page(&mut self, ui: &mut egui::Ui) {
         self.action_bar(ui, "Wallpaper Library", "Seret file video/GIF/gambar ke sini atau klik Tambah.");
+        ui.add_space(4.0);
         ui.separator();
 
         if self.cfg.library.is_empty() {
-            ui.add_space(40.0);
+            ui.add_space(60.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("Library masih kosong").size(18.0));
                 ui.label(RichText::new("Seret file mp4 / webm / gif ke jendela ini.").color(MUTED));
@@ -505,6 +669,7 @@ impl App {
 
         self.load_thumbs();
         let thumbs = &self.thumbs;
+        let infos = &self.info;
         let missing: Vec<bool> = self.cfg.library.iter().map(|i| !Path::new(&i.path).exists()).collect();
         let n = self.n_mon;
         let assigned = self.cfg.assigned.clone();
@@ -512,74 +677,72 @@ impl App {
         let mut remove: Option<usize> = None;
         let mut assign: Option<(usize, Option<usize>)> = None; // (item, monitor; None = semua)
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (idx, item) in items.iter().enumerate() {
-                    let active = assigned.iter().any(|a| a.as_deref() == Some(item.path.as_str()));
-                    egui::Frame::none()
-                        .fill(CARD)
-                        .stroke(Stroke::new(if active { 1.5 } else { 1.0 }, if active { CORAL } else { BORDER }))
-                        .rounding(12.0)
-                        .inner_margin(8.0)
-                        .show(ui, |ui| {
-                            ui.set_width(210.0);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::new(210.0, 118.0), egui::Sense::hover());
-                            let hue = item.name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-                            let c1 = Color32::from_rgb(120 + (hue % 100) as u8, 60 + (hue / 7 % 60) as u8, 80 + (hue / 13 % 70) as u8);
-                            ui.painter().rect_filled(rect, 8.0, c1);
-                            if let Some((tex, tw, th)) = thumbs.get(&item.path) {
-                                // Potong tengah supaya pas 210x118 tanpa gepeng.
-                                let target = 210.0 / 118.0;
-                                let (mut u, mut v) = (1.0f32, 1.0f32);
-                                if tw / th > target {
-                                    u = target * th / tw;
-                                } else {
-                                    v = tw / target / th;
-                                }
-                                let uv = egui::Rect::from_min_max(
-                                    egui::pos2(0.5 - u / 2.0, 0.5 - v / 2.0),
-                                    egui::pos2(0.5 + u / 2.0, 0.5 + v / 2.0),
-                                );
-                                ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
-                            }
-                            let ext = std::path::Path::new(&item.path)
-                                .extension()
-                                .map(|e| e.to_string_lossy().to_uppercase())
-                                .unwrap_or_default();
-                            if !thumbs.contains_key(&item.path) {
-                                ui.painter().text(
-                                    rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    ext,
-                                    egui::FontId::proportional(20.0),
-                                    Color32::from_white_alpha(200),
-                                );
-                            }
-                            let mut name = item.name.clone();
-                            if name.chars().count() > 26 {
-                                name = name.chars().take(24).collect::<String>() + "..";
-                            }
-                            ui.label(RichText::new(name).strong());
-                            if missing[idx] {
-                                ui.label(RichText::new("File tidak ditemukan").small().color(Color32::from_rgb(0xFF, 0x8A, 0x80)));
-                            }
-                            ui.horizontal_wrapped(|ui| {
+        // Grid: kolom menyesuaikan lebar jendela, kartu melebar mengisi baris.
+        let gap = 16.0;
+        let avail = ui.available_width() - 16.0;
+        let cols = (((avail + gap) / (250.0 + gap)).floor() as usize).max(1);
+        let card_w = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+        let inner_w = card_w - 18.0;
+        let thumb_h = inner_w * 9.0 / 16.0;
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+            for (row_i, chunk) in items.chunks(cols).enumerate() {
+                ui.horizontal(|ui| {
+                    for (ci, item) in chunk.iter().enumerate() {
+                        let idx = row_i * cols + ci;
+                        let active = assigned.iter().any(|a| a.as_deref() == Some(item.path.as_str()));
+                        egui::Frame::none()
+                            .fill(CARD)
+                            .stroke(Stroke::new(if active { 1.5 } else { 1.0 }, if active { CORAL } else { BORDER }))
+                            .rounding(12.0)
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, thumb_h), egui::Sense::hover());
+                                let ext = Path::new(&item.path)
+                                    .extension()
+                                    .map(|e| e.to_string_lossy().to_uppercase())
+                                    .unwrap_or_default();
+                                paint_thumb(ui, rect, thumbs.get(&item.path), &ext, &item.name);
+                                // Lencana "Display N" untuk monitor yang memakai wallpaper ini.
+                                let mut x = rect.left() + 8.0;
                                 for m in 0..n {
-                                    let on = assigned.get(m).and_then(|a| a.as_deref()) == Some(item.path.as_str());
-                                    if ui.selectable_label(on, format!("D{}", m + 1)).clicked() {
-                                        assign = Some((idx, Some(m)));
+                                    if assigned.get(m).and_then(|a| a.as_deref()) == Some(item.path.as_str()) {
+                                        x += paint_pill(ui, egui::pos2(x, rect.top() + 8.0), &format!("Display {}", m + 1)) + 6.0;
                                     }
                                 }
-                                if n > 1 && ui.small_button("Semua").clicked() {
-                                    assign = Some((idx, None));
+
+                                let max_chars = (inner_w / 7.5) as usize;
+                                ui.label(RichText::new(shorten(&clean_name(&item.name), max_chars)).size(14.0).strong());
+                                let info = infos.get(&item.path).cloned().unwrap_or_default();
+                                ui.label(RichText::new(info).size(12.0).color(MUTED));
+                                if missing[idx] {
+                                    ui.label(RichText::new("File tidak ditemukan").size(12.0).color(Color32::from_rgb(0xFF, 0x8A, 0x80)));
                                 }
-                                if ui.small_button("Hapus").clicked() {
-                                    remove = Some(idx);
-                                }
+                                ui.horizontal(|ui| {
+                                    for m in 0..n {
+                                        let on = assigned.get(m).and_then(|a| a.as_deref()) == Some(item.path.as_str());
+                                        if ui.selectable_label(on, format!("D{}", m + 1)).clicked() {
+                                            assign = Some((idx, Some(m)));
+                                        }
+                                    }
+                                    if n > 1 && ui.small_button("Semua").clicked() {
+                                        assign = Some((idx, None));
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("Hapus").clicked() {
+                                            remove = Some(idx);
+                                        }
+                                    });
+                                });
                             });
-                        });
-                }
-            });
+                    }
+                });
+            }
         });
 
         if let Some((idx, m)) = assign {
@@ -598,6 +761,7 @@ impl App {
         if let Some(idx) = remove {
             let path = self.cfg.library.remove(idx).path;
             self.thumbs.remove(&path);
+            self.info.remove(&path);
             let _ = std::fs::remove_file(thumb_path(&path));
             for slot in self.cfg.assigned.iter_mut() {
                 if slot.as_deref() == Some(path.as_str()) {
@@ -610,43 +774,63 @@ impl App {
 
     fn displays_page(&mut self, ui: &mut egui::Ui) {
         self.action_bar(ui, "Displays", "Pilih wallpaper untuk tiap monitor (urut dari kiri ke kanan).");
+        ui.add_space(4.0);
         ui.separator();
+        self.load_thumbs();
         let lib: Vec<(String, String)> = self.cfg.library.iter().map(|i| (i.path.clone(), i.name.clone())).collect();
         let n_mon = self.n_mon;
         if self.cfg.assigned.len() < n_mon {
             self.cfg.assigned.resize(n_mon, None);
         }
-        // Nama wallpaper aktif tiap monitor, dihitung dulu supaya tidak bentrok dengan borrow di bawah.
-        let current_names: Vec<String> = (0..n_mon)
-            .map(|m| match self.cfg.assigned[m].as_deref() {
-                Some(p) => lib.iter().find(|(lp, _)| lp == p).map(|(_, n)| n.clone()).unwrap_or_else(|| "(file hilang)".into()),
-                None => "Kosong".into(),
-            })
-            .collect();
+        let current: Vec<Option<String>> = self.cfg.assigned.clone();
+        let thumbs = &self.thumbs;
         let assigned = &mut self.cfg.assigned;
         let mut changed = false;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(8.0);
             for m in 0..n_mon {
+                let cur_path = current[m].clone();
+                let cur_name = match cur_path.as_deref() {
+                    Some(p) => lib
+                        .iter()
+                        .find(|(lp, _)| lp == p)
+                        .map(|(_, n)| clean_name(n))
+                        .unwrap_or_else(|| "(file hilang)".into()),
+                    None => "Kosong".into(),
+                };
                 egui::Frame::none()
                     .fill(CARD)
                     .stroke(Stroke::new(1.0, BORDER))
                     .rounding(12.0)
-                    .inner_margin(12.0)
+                    .inner_margin(14.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Monitor {}", m + 1)).size(17.0).strong());
-                        ui.label(RichText::new(format!("Sekarang: {}", current_names[m])).color(MUTED));
-                        ui.add_space(4.0);
-                        let slot = &mut assigned[m];
-                        if ui.selectable_value(slot, None, "Kosong (tanpa wallpaper)").changed() {
-                            changed = true;
-                        }
-                        for (path, name) in &lib {
-                            if ui.selectable_value(slot, Some(path.clone()), name.as_str()).changed() {
-                                changed = true;
-                            }
-                        }
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(200.0, 112.5), egui::Sense::hover());
+                            let thumb = cur_path.as_deref().and_then(|p| thumbs.get(p));
+                            paint_thumb(ui, rect, thumb, if cur_path.is_some() { "" } else { "Kosong" }, &cur_name);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(format!("Display {}", m + 1)).size(17.0).strong());
+                                ui.label(RichText::new(shorten(&cur_name, 60)).color(MUTED));
+                                ui.add_space(4.0);
+                                let slot = &mut assigned[m];
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.selectable_value(slot, None, "Kosong").changed() {
+                                        changed = true;
+                                    }
+                                    for (path, name) in &lib {
+                                        let label = shorten(&clean_name(name), 24);
+                                        if ui.selectable_value(slot, Some(path.clone()), label).changed() {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            });
+                        });
                     });
+                ui.add_space(4.0);
             }
         });
         if changed {
@@ -656,42 +840,48 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         self.action_bar(ui, "Settings", "Pengaturan engine. Klik Terapkan agar pengaturan engine berlaku.");
+        ui.add_space(4.0);
         ui.separator();
+        ui.add_space(8.0);
         let mut changed = false;
-        setting_card(ui, |ui| {
-            changed |= ui.checkbox(&mut self.cfg.pause_all, "Pause semua monitor kalau ada jendela fullscreen").changed();
-            ui.label(RichText::new("Matikan untuk pause hanya monitor yang tertutup (default).").small().color(MUTED));
+
+        section(ui, "Performa", |ui| {
+            changed |= setting_row(
+                ui,
+                "Hemat RAM",
+                "Tutup pemutar saat pause lebih dari 10 detik. RAM kembali bebas saat main game; ada jeda ~1 detik dan video mulai dari awal saat lanjut.",
+                &mut self.cfg.free_on_pause,
+            );
         });
-        setting_card(ui, |ui| {
-            changed |= ui.checkbox(&mut self.cfg.free_on_pause, "Hemat RAM: tutup pemutar saat pause lama (> 10 detik)").changed();
-            ui.label(RichText::new("RAM kembali bebas saat main game. Konsekuensi: jeda ~1 detik dan video mulai dari awal saat lanjut.").small().color(MUTED));
+        section(ui, "Aturan auto-pause", |ui| {
+            changed |= setting_row(
+                ui,
+                "Pause semua monitor",
+                "Pause semua monitor kalau ada jendela fullscreen. Matikan untuk pause hanya monitor yang tertutup.",
+                &mut self.cfg.pause_all,
+            );
         });
-        setting_card(ui, |ui| {
-            if ui.checkbox(&mut self.cfg.autostart, "Jalan otomatis saat Windows start").changed() {
-                changed = true;
-                if let Err(e) = set_autostart(self.cfg.autostart) {
-                    self.msg = format!("Gagal mengatur autostart: {e}");
-                    self.cfg.autostart = !self.cfg.autostart;
+        section(ui, "Sistem", |ui| {
+            let mut on = self.cfg.autostart;
+            if setting_row(
+                ui,
+                "Jalan otomatis saat Windows start",
+                "Wallpaper langsung diputar tanpa membuka jendela ini.",
+                &mut on,
+            ) {
+                match set_autostart(on) {
+                    Ok(()) => {
+                        self.cfg.autostart = on;
+                        changed = true;
+                    }
+                    Err(e) => self.msg = format!("Gagal mengatur autostart: {e}"),
                 }
             }
-            ui.label(RichText::new("Wallpaper langsung diputar tanpa membuka jendela ini.").small().color(MUTED));
         });
         if changed {
             self.save();
         }
     }
-}
-
-fn setting_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
-        .rounding(12.0)
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui);
-        });
 }
 
 /// Tombol jendela buatan sendiri: 0 = minimize, 1 = maximize, 2 = tutup.

@@ -2,6 +2,10 @@
 
 Terakhir diperbarui: 30 Nov 2026. Status: **v0.1.1 sudah berhasil dibuild dan lolos uji dasar di PC pengguna (installer, UI, tray, pause per monitor); v0.1.2 ditulis, belum diuji** (disusun tanpa toolchain Windows). Langkah pertama: push, jalankan GitHub Actions, perbaiki error kompilasi kalau ada (kode UI memakai eframe/egui 0.29, rfd 0.15, winreg 0.52, windows 0.58). UI memakai title bar buatan sendiri (minimize/maximize/tutup digambar di egui, `with_decorations(false)`); kalau tepi jendela tidak bisa di-resize, tambahkan ViewportCommand::BeginResize.
 
+## Yang baru di v0.1.3 (hanya UI, belum diuji)
+- Perapihan UI mengikuti Stitch: grid kartu library yang melebar sesuai jendela (thumbnail 16:9, lencana "Display N", info "MP4 · 48 MB", tombol D1/D2/Semua/Hapus dalam satu baris), halaman Displays dengan preview per monitor, Settings dengan saklar geser dan kelompok kartu, sidebar dengan penanda aktif di kiri dan kartu status engine. Nama file dibersihkan dari emoji/simbol yang tidak ada di font. Warna pilihan dibuat lembut (marun), koral hanya untuk aksi utama.
+- Bug sebelumnya: tombol di kartu tersusun vertikal karena `horizontal_wrapped` bersarang di dalam `horizontal_wrapped`.
+
 ## Yang baru di v0.1.2
 - UI single-instance (mutex `Local\FeatherpaperUiSingleton`; instance kedua memunculkan jendela lama). Jendela tray engine diberi judul `FeatherpaperTray` supaya tidak tertukar saat FindWindow.
 - Engine memasang ulang ikon tray saat Explorer restart (pesan TaskbarCreated).
