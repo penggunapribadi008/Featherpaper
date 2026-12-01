@@ -93,3 +93,31 @@ Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan
 - Workflow menyalin `assets/fonts/*.ttf` ke `stage/fonts` kalau ada.
 - Belum ada: batas FPS, menu tray bergaya Stitch (tray masih menu Windows bawaan), telemetri CPU/GPU, tab Interactive/shader, hotkey global, pause saat layar sleep/maximized.
 
+
+## Pembaruan 1 Des 2026 (UI v2, mengikuti screenshot pengguna)
+
+**Status: belum dikompilasi oleh asisten (tidak ada toolchain Rust di chat). Build GitHub Actions yang terakhir dilihat hanya gagal karena file salah tempat (lihat "Aturan lokasi file"), bukan karena kode UI.** Kalau build gagal, minta pengguna kirim log errornya.
+
+### Aturan lokasi file (penting, sudah pernah salah)
+- `src/main.rs` = **engine** (wallpaper di belakang ikon desktop). Jangan ditimpa file UI.
+- `src/ui/main.rs` = **aplikasi UI** (egui). Semua perubahan tampilan dilakukan di file ini saja.
+- `include_bytes!("../../assets/icon-256.png")` hanya valid dari `src/ui/`. Kalau error "couldn't read src\../../assets/icon-256.png", berarti kode UI tertimpa ke `src/main.rs`.
+- Seluruh proyek dikirim sebagai satu folder `Featherpaper/` supaya tidak salah menimpa.
+
+### Yang berubah di `src/ui/main.rs`
+- **Tampilan:** jendela transparan bersudut membulat (`with_transparent(true)`, `clear_color` transparan, latar digambar di `paint_window_bg`). Dominan hitam dengan semburat maroon tipis (`glow`, dipotong ke bentuk jendela lewat `clip_convex`). Sidebar panel melayang membulat. Menu aktif = pil gradasi. Aksen: CORAL/GRAD0/NAV0/NAV1.
+- **Pengaturan:** baris lebar dengan ikon outline (Gear, Scale, Volume, PauseBars, BatteryPlus, Chip, Grid), pilihan skala berupa pil Isi/Ukur/Rangkap (nilai config tetap `fill`/`fit`/`stretch`).
+- **Library:** kartu bergambar penuh, border pink saat dipakai. Tombol di kartu: hapus, preview (play/pause), pakai (centang), dan menu "...". Tombol tambah berupa FAB kanan bawah (`fab_at`, `fab`).
+- **Pesan sukses dihapus** ("Wallpaper diterapkan/dihentikan"); pesan error tetap muncul di bawah header.
+- **Preview di kartu:** klik kartu tidak menerapkan. `make_preview` menjalankan mpv (`--vo=image`, 10 fps, maks 36 frame, lebar 420) ke folder sementara, lalu dimuat sebagai tekstur dan diputar berulang di kartu (hanya satu kartu pada satu waktu). Frame dibuang saat preview berhenti.
+- **Cache file:** wallpaper baru disalin di thread latar ke `%APPDATA%\Featherpaper\library\<hash>.<ext>` (`import_file`, `Ev::Imported`). Setelah selesai, `Item.path` dan `assigned` diganti ke path salinan. Wallpaper lama dimigrasi saat start (`migrate`), dan salinan yatim dibersihkan saat start. Selama menyalin kartu menampilkan "Menyalin...".
+- **Diagram monitor** di kartu (`mon_layout`): posisi, ukuran, dan orientasi dari `EnumDisplayMonitors` (`Mon` sekarang punya `x`, `y`). Hijau = dipakai wallpaper itu. Nomor monitor = urutan kiri ke kanan (sama dengan urutan di engine), bukan monitor utama.
+
+### Belum dikerjakan / perlu dicek
+- Semua perubahan di atas belum diuji jalan; cek tampilan, preview, dan penyalinan file di PC pengguna.
+- Preview butuh `mpv.exe` di samping `featherpaper-ui.exe` (sama seperti pembuatan thumbnail).
+- Preview hanya beberapa detik pertama dan tanpa suara; bukan pemutar penuh.
+- File besar butuh waktu disalin; belum ada indikator progres (hanya "Menyalin...").
+- Duplikat jendela Skala di header Pengaturan (ada di screenshot) sengaja tidak dibuat.
+- Resize jendela dari tepi belum diverifikasi (jendela tanpa bingkai).
+- Item lama dari rencana (batas FPS, tray bergaya baru, telemetri, hotkey) masih belum ada.

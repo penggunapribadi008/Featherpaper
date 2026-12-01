@@ -12,18 +12,18 @@ Unduh `Featherpaper-Setup-<versi>.exe` dari halaman Releases lalu jalankan. Defa
 ## Pakai
 
 1. Buka **Featherpaper** dari Start Menu.
-2. Seret file video/GIF/gambar ke jendela (atau klik *Tambah Wallpaper*).
-3. Arahkan kursor ke kartu wallpaper, lalu klik **D1 / D2** (monitor, urut dari kiri ke kanan) atau **Semua**. Wallpaper langsung diterapkan.
-4. Bar player di bawah: ganti wallpaper sebelumnya/berikutnya untuk monitor terpilih, hentikan/jalankan engine, atur volume.
-5. Tandai wallpaper favorit dengan ikon hati; lihat semuanya di halaman **Favorites**. Pakai chip filter (Video/GIF/Gambar) dan kotak pencarian untuk menyaring.
-6. Menutup jendela tidak menghentikan wallpaper. Hentikan lewat tombol di bar player, atau klik kanan ikon Featherpaper di tray lalu pilih Keluar. Menu tray juga punya Pause wallpaper dan Buka Featherpaper.
+2. Tambah wallpaper: seret file video/GIF/gambar ke jendela, atau klik tombol **+** di kanan bawah. File otomatis disalin ke `%APPDATA%\Featherpaper\library`, jadi file aslinya boleh dihapus.
+3. Klik kartu (atau tombol ▶) untuk **melihat preview** beberapa detik di kartunya. Ini belum menerapkan wallpaper.
+4. Untuk menerapkan, klik tombol **✓** di kartu (atau menu **...** untuk memilih monitor tertentu). Wallpaper langsung diterapkan.
+5. Diagram monitor di kiri bawah kartu mengikuti susunan dan orientasi monitor aslimu; monitor hijau = memakai wallpaper itu.
+6. Tombol **Hentikan** di sidebar menghentikan wallpaper. Menutup jendela tidak menghentikan wallpaper. Klik kanan ikon di tray lalu **Keluar** juga bisa.
 
-Halaman **Settings** (perubahan engine berlaku setelah klik *Terapkan*):
-- Mode skala: Isi (dipotong), Utuh (ada bingkai), Regang.
-- Hemat RAM: tutup pemutar saat pause lebih dari 10 detik.
+Halaman **Pengaturan** (perubahan engine berlaku setelah klik *Terapkan*):
+- Skala: Isi (dipotong), Ukur (ada bingkai), Rangkap (diregang).
 - Volume suara (senyap secara bawaan; suara hanya keluar dari monitor pertama).
 - Pause semua monitor saat ada fullscreen (default: hanya monitor yang tertutup).
 - Pause saat laptop memakai baterai.
+- Hemat RAM: tutup pemutar saat pause lama.
 - Jalan otomatis saat Windows start.
 
 Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.

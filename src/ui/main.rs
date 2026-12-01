@@ -10,7 +10,7 @@
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -38,8 +38,8 @@ const BLUSH: Color32 = Color32::from_rgb(0xDE, 0x8E, 0x9E);
 const GRAD0: Color32 = Color32::from_rgb(0xFF, 0x84, 0x92);
 const NAV0: Color32 = Color32::from_rgb(0xEC, 0x5A, 0x6E);
 const NAV1: Color32 = Color32::from_rgb(0xC4, 0x3A, 0x57);
-const BG: Color32 = Color32::from_rgb(0x12, 0x09, 0x0D);
-const BG_TOP: Color32 = Color32::from_rgb(0x1C, 0x0B, 0x13);
+const BG: Color32 = Color32::from_rgb(0x0C, 0x07, 0x0A);
+const BG_TOP: Color32 = Color32::from_rgb(0x15, 0x0A, 0x10);
 const BG_TITLE: Color32 = Color32::from_rgb(0x10, 0x0A, 0x0D);
 const SIDEBAR: Color32 = Color32::from_rgb(0x24, 0x12, 0x1A);
 const CARD: Color32 = Color32::from_rgb(0x26, 0x15, 0x1C);
@@ -114,6 +114,8 @@ fn save_config(cfg: &Config) {
 
 #[derive(Clone, Copy)]
 struct Mon {
+    x: i32,
+    y: i32,
     w: i32,
     h: i32,
     primary: bool,
@@ -134,10 +136,10 @@ fn list_monitors() -> Vec<Mon> {
     list.sort_by_key(|r| (r.left, r.top));
     let mons: Vec<Mon> = list
         .iter()
-        .map(|r| Mon { w: r.right - r.left, h: r.bottom - r.top, primary: r.left == 0 && r.top == 0 })
+        .map(|r| Mon { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top, primary: r.left == 0 && r.top == 0 })
         .collect();
     if mons.is_empty() {
-        vec![Mon { w: 1920, h: 1080, primary: true }]
+        vec![Mon { x: 0, y: 0, w: 1920, h: 1080, primary: true }]
     } else {
         mons
     }
@@ -288,6 +290,93 @@ fn make_thumb(item_path: &str) {
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn path_hash(s: &str) -> u64 {
+    s.bytes().fold(0xcbf29ce484222325u64, |a, b| (a ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+/// Folder salinan wallpaper milik aplikasi. File asli boleh dihapus; wallpaper tetap jalan dari sini.
+fn library_dir() -> PathBuf {
+    config_path().parent().map(|d| d.join("library")).unwrap_or_default()
+}
+
+fn in_library(p: &str) -> bool {
+    Path::new(p).starts_with(library_dir())
+}
+
+fn cache_dest(orig: &str) -> PathBuf {
+    let ext = Path::new(orig)
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_default();
+    library_dir().join(format!("{:016x}.{}", path_hash(orig), ext))
+}
+
+/// Salin file ke folder library. Mengembalikan path salinan.
+fn import_file(orig: &str) -> Result<String, String> {
+    let dest = cache_dest(orig);
+    if dest.exists() {
+        return Ok(dest.to_string_lossy().to_string());
+    }
+    std::fs::create_dir_all(library_dir()).map_err(|e| format!("gagal membuat folder library: {e}"))?;
+    let tmp = dest.with_extension("part");
+    std::fs::copy(orig, &tmp).map_err(|e| format!("gagal menyalin file: {e}"))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("gagal menyimpan salinan: {e}"))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// Ambil beberapa detik pertama sebagai deretan frame kecil (untuk preview di kartu).
+fn make_preview(item_path: &str) -> Vec<egui::ColorImage> {
+    let tmp = thumbs_dir().join(format!("pv_{:016x}", path_hash(item_path)));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::create_dir_all(&tmp);
+    let is_img = kind_of(item_path) == 2;
+    let mut cmd = Command::new(exe_dir().join("mpv.exe"));
+    cmd.args([
+        "--no-config",
+        "--no-audio",
+        "--hwdec=no",
+        "--untimed",
+        "--really-quiet",
+        "--no-terminal",
+        "--vo=image",
+        "--vo-image-format=png",
+    ]);
+    if is_img {
+        cmd.args(["--frames=1", "--vf=scale=480:-2"]);
+    } else {
+        cmd.args(["--frames=36", "--vf=fps=10,scale=420:-2"]);
+    }
+    let _ = cmd
+        .arg(format!("--vo-image-outdir={}", tmp.display()))
+        .arg(item_path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&tmp)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("png"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let mut out = Vec::new();
+    for fpath in files.into_iter().take(36) {
+        if let Ok(bytes) = std::fs::read(&fpath) {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let img = img.to_rgba8();
+                let (w, h) = (img.width() as usize, img.height() as usize);
+                out.push(egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw()));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    out
 }
 
 /// Buat thumbnail untuk daftar file satu per satu di thread latar, lalu minta UI menggambar ulang.
@@ -506,6 +595,7 @@ enum Ic {
     PauseBars,
     BatteryPlus,
     PlayOutline,
+    Check,
 }
 
 fn arc_pts(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -633,6 +723,9 @@ fn draw_icon(p: &egui::Painter, c: Pos2, size: f32, ic: Ic, col: Color32) {
             line(&[(6.0, 12.5), (10.0, 12.5)]);
             p.circle_filled(pt(15.5, 11.2), 1.1 * s, col);
             p.circle_filled(pt(18.0, 13.8), 1.1 * s, col);
+        }
+        Ic::Check => {
+            line(&[(5.0, 12.5), (10.0, 17.5), (19.0, 7.0)]);
         }
         Ic::Gear => {
             let mut pts: Vec<Pos2> = Vec::new();
@@ -820,8 +913,8 @@ fn clip_convex(subject: &[Pos2], clip: &[Pos2]) -> Vec<Pos2> {
 
 /// Cahaya bulat yang memudar ke tepi (susunan lingkaran transparan), dipotong ke bentuk jendela.
 fn glow(p: &egui::Painter, clip: &[Pos2], center: Pos2, r: f32, col: Color32, peak: u8) {
-    let steps = 14usize;
-    let per = ((peak as f32) / steps as f32).max(1.0) as u8;
+    let steps = 20usize;
+    let per = ((peak as f32) / steps as f32).round().max(1.0) as u8;
     for k in 0..steps {
         let t = k as f32 / steps as f32;
         let rr = r * (1.0 - t * 0.92);
@@ -843,9 +936,9 @@ fn paint_window_bg(ctx: &egui::Context, full: Rect, rad: f32) {
     let outline = rounded_points(full, [rad; 4], 10);
     let (y0, h) = (full.top(), full.height());
     fill_poly(&p, &outline, None, &|q| lerp_c(BG_TOP, BG, (q.y - y0) / h));
-    glow(&p, &outline, pos2(full.right() - 160.0, full.top() + 20.0), 560.0, Color32::from_rgb(0xB4, 0x2C, 0x48), 80);
-    glow(&p, &outline, pos2(full.left() + 110.0, full.top() + 330.0), 420.0, Color32::from_rgb(0x8C, 0x20, 0x3A), 70);
-    glow(&p, &outline, pos2(full.right() - 60.0, full.bottom() + 20.0), 380.0, Color32::from_rgb(0x70, 0x16, 0x2E), 50);
+    glow(&p, &outline, pos2(full.right() - 160.0, full.top() + 20.0), 560.0, Color32::from_rgb(0x9A, 0x2A, 0x44), 40);
+    glow(&p, &outline, pos2(full.left() + 110.0, full.top() + 330.0), 420.0, Color32::from_rgb(0x6E, 0x1C, 0x32), 20);
+    glow(&p, &outline, pos2(full.right() - 60.0, full.bottom() + 20.0), 380.0, Color32::from_rgb(0x55, 0x14, 0x26), 20);
 
     // Panel sidebar melayang.
     let side = Rect::from_min_max(
@@ -854,11 +947,55 @@ fn paint_window_bg(ctx: &egui::Context, full: Rect, rad: f32) {
     );
     let sp = rounded_points(side, [22.0; 4], 10);
     let (sy0, sh) = (side.top(), side.height());
-    let top_c = a(Color32::from_rgb(0x52, 0x1E, 0x30), 215);
-    let bot_c = a(Color32::from_rgb(0x1E, 0x0D, 0x14), 235);
+    let top_c = a(Color32::from_rgb(0x34, 0x14, 0x1F), 200);
+    let bot_c = a(Color32::from_rgb(0x16, 0x0B, 0x10), 230);
     fill_poly(&p, &sp, None, &|q| lerp_c(top_c, bot_c, (q.y - sy0) / sh));
     p.add(egui::Shape::closed_line(sp, Stroke::new(1.0, a(BLUSH, 22))));
     p.add(egui::Shape::closed_line(outline, Stroke::new(1.0, a(BLUSH, 38))));
+}
+
+/// Tombol aksi mengambang (FAB) bulat dengan gradasi dan halo.
+fn fab_at(ui: &mut egui::Ui, rect: Rect, id: Id) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    hand(ui, &resp);
+    let p = ui.painter().clone();
+    let rad = rect.width() / 2.0;
+    let boost = if resp.hovered() { 1.7_f32 } else { 1.0_f32 };
+    for (g, al) in [(16.0_f32, 6.0_f32), (10.0, 10.0), (5.0, 16.0), (2.0, 26.0)] {
+        p.rect_filled(rect.expand(g), rad + g, a(CORAL, (al * boost) as u8));
+    }
+    let pts = rounded_points(rect, [rad; 4], 14);
+    let (x0, y0, tot) = (rect.left(), rect.top(), rect.width() + rect.height());
+    let dim = if resp.is_pointer_button_down_on() { 0.12 } else { 0.0 };
+    fill_poly(&p, &pts, None, &|q| lerp_c(lerp_c(GRAD0, CORAL, ((q.x - x0) + (q.y - y0)) / tot), Color32::BLACK, dim));
+    draw_icon(&p, rect.center(), 26.0, Ic::Plus, Color32::WHITE);
+    resp
+}
+
+/// Susunan monitor sesuai posisi dan orientasi aslinya, diperkecil agar muat di kotak max_w x max_h.
+/// Mengembalikan kotak tiap monitor (relatif ke pojok kiri-atas) dan ukuran total.
+fn mon_layout(mons: &[Mon], max_w: f32, max_h: f32) -> (Vec<Rect>, Vec2) {
+    if mons.is_empty() {
+        return (Vec::new(), Vec2::ZERO);
+    }
+    let min_x = mons.iter().map(|m| m.x).min().unwrap_or(0) as f32;
+    let min_y = mons.iter().map(|m| m.y).min().unwrap_or(0) as f32;
+    let max_x = mons.iter().map(|m| m.x + m.w).max().unwrap_or(1) as f32;
+    let max_y = mons.iter().map(|m| m.y + m.h).max().unwrap_or(1) as f32;
+    let bw = (max_x - min_x).max(1.0);
+    let bh = (max_y - min_y).max(1.0);
+    let sc = (max_w / bw).min(max_h / bh);
+    let rects: Vec<Rect> = mons
+        .iter()
+        .map(|m| {
+            Rect::from_min_size(
+                pos2((m.x as f32 - min_x) * sc, (m.y as f32 - min_y) * sc),
+                vec2(m.w as f32 * sc, m.h as f32 * sc),
+            )
+            .shrink(0.75)
+        })
+        .collect();
+    (rects, vec2(bw * sc, bh * sc))
 }
 
 /// Chip filter: tinggi 32, aktif = latar coral transparan + tepi coral.
@@ -1059,11 +1196,14 @@ enum Ev {
     Applied(Result<bool, String>, Vec<String>),
     Stopped,
     Running(bool),
+    Preview(String, Vec<egui::ColorImage>),
+    Imported(String, Result<String, String>),
 }
 
 enum Act {
     Assign(usize, Option<usize>), // (item, monitor; None = semua)
     Remove(usize),
+    Preview(usize),
 }
 
 struct App {
@@ -1095,6 +1235,13 @@ struct App {
     drop_hover: bool,
     /// Kartu yang menu "..."-nya sedang terbuka.
     menu: Option<usize>,
+    /// Wallpaper yang sedang di-preview di kartunya, frame-nya, dan waktu mulai.
+    preview: Option<String>,
+    pv_loading: bool,
+    pv_frames: Vec<Thumb>,
+    pv_start: Instant,
+    /// File yang sedang disalin ke folder library (path asli).
+    importing: HashSet<String>,
 }
 
 fn decode_icon() -> (Vec<u8>, usize, usize) {
@@ -1180,7 +1327,7 @@ impl App {
             .collect();
         spawn_thumbs(missing, cc.egui_ctx.clone());
         let (tx, rx) = channel();
-        App {
+        let mut app = App {
             cfg,
             mons,
             n_mon,
@@ -1204,7 +1351,14 @@ impl App {
             polling: false,
             drop_hover: false,
             menu: None,
-        }
+            preview: None,
+            pv_loading: false,
+            pv_frames: Vec::new(),
+            pv_start: Instant::now(),
+            importing: HashSet::new(),
+        };
+        app.migrate();
+        app
     }
 
     fn say(&mut self, m: impl Into<String>) {
@@ -1246,7 +1400,8 @@ impl App {
 
     fn add_path(&mut self, path: PathBuf) {
         let p = path.to_string_lossy().to_string();
-        if self.cfg.library.iter().any(|i| i.path == p) {
+        let dest = cache_dest(&p).to_string_lossy().to_string();
+        if self.cfg.library.iter().any(|i| i.path == p || i.path == dest) {
             return;
         }
         let name = path
@@ -1254,8 +1409,71 @@ impl App {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| p.clone());
         self.cfg.library.push(Item { path: p.clone(), name, fav: false });
+        self.importing.insert(p.clone());
         self.save();
-        spawn_thumbs(vec![p], self.ctx.clone());
+        spawn_thumbs(vec![p.clone()], self.ctx.clone());
+        self.spawn_import(p);
+    }
+
+    /// Salin file ke folder library di thread latar.
+    fn spawn_import(&self, orig: String) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = import_file(&orig);
+            let _ = tx.send(Ev::Imported(orig, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Saat start: buang salinan yatim, dan salin wallpaper lama (yang masih menunjuk file asli) ke library.
+    fn migrate(&mut self) {
+        let keep: HashSet<String> = self
+            .cfg
+            .library
+            .iter()
+            .map(|i| i.path.to_lowercase())
+            .collect();
+        if let Ok(rd) = std::fs::read_dir(library_dir()) {
+            for e in rd.flatten() {
+                let pth = e.path();
+                if !keep.contains(&pth.to_string_lossy().to_lowercase()) {
+                    let _ = std::fs::remove_file(pth);
+                }
+            }
+        }
+        let todo: Vec<String> = self
+            .cfg
+            .library
+            .iter()
+            .filter(|i| !in_library(&i.path) && Path::new(&i.path).exists())
+            .map(|i| i.path.clone())
+            .collect();
+        for p in todo {
+            self.importing.insert(p.clone());
+            self.spawn_import(p);
+        }
+    }
+
+    /// Mulai atau hentikan preview di kartu (tidak menerapkan wallpaper).
+    fn toggle_preview(&mut self, idx: usize) {
+        let path = self.cfg.library[idx].path.clone();
+        if self.preview.as_deref() == Some(path.as_str()) {
+            self.preview = None;
+            self.pv_frames.clear();
+            self.pv_loading = false;
+            return;
+        }
+        self.preview = Some(path.clone());
+        self.pv_frames.clear();
+        self.pv_loading = true;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let imgs = make_preview(&path);
+            let _ = tx.send(Ev::Preview(path, imgs));
+            ctx.request_repaint();
+        });
     }
 
     fn pick_files(&mut self) {
@@ -1325,9 +1543,7 @@ impl App {
                     match res {
                         Ok(true) => {
                             self.running = true;
-                            if missing.is_empty() {
-                                self.say("Wallpaper diterapkan.");
-                            } else {
+                            if !missing.is_empty() {
                                 self.say(format!("Diterapkan, tapi file untuk Monitor {} tidak ditemukan (dikosongkan).", missing.join(", ")));
                             }
                         }
@@ -1352,10 +1568,63 @@ impl App {
                 Ev::Stopped => {
                     self.busy = false;
                     self.running = false;
-                    self.say("Wallpaper dihentikan.");
                     if self.reapply {
                         self.reapply = false;
                         self.apply();
+                    }
+                }
+                Ev::Preview(path, imgs) => {
+                    if self.preview.as_deref() == Some(path.as_str()) {
+                        self.pv_frames.clear();
+                        for (i, img) in imgs.into_iter().enumerate() {
+                            let (w, h) = (img.size[0] as f32, img.size[1] as f32);
+                            let tex = self.ctx.load_texture(format!("pv-{i}"), img, egui::TextureOptions::LINEAR);
+                            self.pv_frames.push((tex, w, h));
+                        }
+                        self.pv_loading = false;
+                        self.pv_start = Instant::now();
+                        if self.pv_frames.is_empty() {
+                            self.preview = None;
+                            self.say("Preview gagal dibuat.");
+                        }
+                    }
+                }
+                Ev::Imported(old, res) => {
+                    self.importing.remove(&old);
+                    match res {
+                        Ok(new) => {
+                            if new != old {
+                                for it in self.cfg.library.iter_mut() {
+                                    if it.path == old {
+                                        it.path = new.clone();
+                                    }
+                                }
+                                for slot in self.cfg.assigned.iter_mut() {
+                                    if slot.as_deref() == Some(old.as_str()) {
+                                        *slot = Some(new.clone());
+                                    }
+                                }
+                                if let Some(t) = self.thumbs.remove(&old) {
+                                    self.thumbs.insert(new.clone(), t);
+                                }
+                                self.info.remove(&old);
+                                if self.preview.as_deref() == Some(old.as_str()) {
+                                    self.preview = Some(new.clone());
+                                }
+                                let (o, n) = (thumb_path(&old), thumb_path(&new));
+                                if o.exists() && !n.exists() {
+                                    let _ = std::fs::copy(&o, &n);
+                                }
+                                let _ = std::fs::remove_file(&o);
+                                spawn_thumbs(vec![new], self.ctx.clone());
+                                self.save();
+                            }
+                        }
+                        Err(e) => {
+                            self.cfg.library.retain(|i| i.path != old);
+                            self.save();
+                            self.say(e);
+                        }
                     }
                 }
                 Ev::Running(b) => {
@@ -1562,7 +1831,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn library_page(&mut self, ui: &mut egui::Ui) {
-        self.page_header(ui, Ic::Grid, "Library", "Kelola koleksi wallpaper live kamu.", true);
+        self.page_header(ui, Ic::Grid, "Library", "Kelola koleksi wallpaper live kamu.", false);
         ui.add_space(12.0);
         self.load_thumbs();
         let p = ui.painter().clone();
@@ -1582,6 +1851,7 @@ impl App {
             if ghost_button_at(ui, br, Id::new("browse_empty"), "Pilih file", None).clicked() {
                 self.pick_files();
             }
+            self.fab(ui);
             return;
         }
 
@@ -1615,12 +1885,22 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.label(egui::RichText::new("Tidak ada yang cocok.").color(MUTED));
             });
+            self.fab(ui);
             return;
         }
 
         let thumbs = &self.thumbs;
-        let infos = &self.info;
+        let pv_frames = &self.pv_frames;
+        let importing = &self.importing;
+        let mons = &self.mons;
         let n = self.n_mon;
+        let pv_path = self.preview.clone();
+        let pv_loading = self.pv_loading;
+        let pv_idx = if pv_frames.is_empty() {
+            0
+        } else {
+            ((self.pv_start.elapsed().as_secs_f32() * 10.0) as usize) % pv_frames.len()
+        };
         let assigned = self.cfg.assigned.clone();
         let items = self.cfg.library.clone();
         let mut act: Option<Act> = None;
@@ -1634,7 +1914,7 @@ impl App {
             let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
             let card_h = (card_w * 0.46).round().max(130.0);
             let rows = (visible.len() + cols - 1) / cols;
-            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 20.0), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 90.0), Sense::hover());
             let p = ui.painter().clone();
             let rad = 20.0;
             let mut menu_draw: Option<(usize, Rect)> = None;
@@ -1645,33 +1925,47 @@ impl App {
                 let min = area.min + vec2(c as f32 * (card_w + gap), r as f32 * (card_h + gap));
                 let rect = Rect::from_min_size(min, vec2(card_w, card_h));
                 let hov = ptr.map_or(false, |q| rect.contains(q));
-                let n_used = (0..n)
-                    .filter(|&m| assigned.get(m).and_then(|v| v.as_deref()) == Some(item.path.as_str()))
-                    .count();
-                let active = n_used > 0;
-                let missing = !Path::new(&item.path).exists();
+                let used: Vec<bool> = (0..n)
+                    .map(|m| assigned.get(m).and_then(|v| v.as_deref()) == Some(item.path.as_str()))
+                    .collect();
+                let active = used.iter().any(|u| *u);
+                let importing_now = importing.contains(&item.path);
+                let missing = !importing_now && !Path::new(&item.path).exists();
+                let can_use = !missing && !importing_now;
+                let previewing = pv_path.as_deref() == Some(item.path.as_str());
                 let name = clean_name(&item.name);
-                let apply_target: Option<usize> = if n <= 1 { Some(0) } else { None };
 
-                // Seluruh kartu bisa diklik = pakai wallpaper ini (didaftarkan dulu, tombol di atasnya menyusul).
+                // Klik kartu = lihat preview (tidak langsung diterapkan). Didaftarkan dulu, tombol di atasnya menyusul.
                 let body = ui.interact(rect, Id::new(("card", idx)), Sense::click());
                 hand(ui, &body);
                 let body = body.on_hover_text(name.clone());
-                if body.clicked() && !missing {
-                    act = Some(Act::Assign(idx, apply_target));
+                if body.clicked() && can_use {
+                    act = Some(Act::Preview(idx));
                 }
 
                 let ext = Path::new(&item.path)
                     .extension()
                     .map(|e| e.to_string_lossy().to_uppercase())
                     .unwrap_or_default();
-                paint_thumb(&p, rect, [rad; 4], thumbs.get(&item.path), &ext, &item.name);
+                let tex: Option<&Thumb> = if previewing && !pv_frames.is_empty() {
+                    pv_frames.get(pv_idx)
+                } else {
+                    thumbs.get(&item.path)
+                };
+                paint_thumb(&p, rect, [rad; 4], tex, &ext, &item.name);
 
                 // Gradasi gelap di bagian bawah supaya kontrol terbaca.
                 let gr = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 84.0), rect.right_bottom());
                 let gpts = rounded_points(gr, [0.0, 0.0, rad, rad], 8);
                 let (gy0, gh) = (gr.top(), gr.height());
                 fill_poly(&p, &gpts, None, &|q| a(Color32::BLACK, (((q.y - gy0) / gh).clamp(0.0, 1.0) * 215.0) as u8));
+
+                if previewing && pv_loading {
+                    let g = p.layout_no_wrap("Memuat preview…".to_string(), fb(12.5), TEXT);
+                    let pr = Rect::from_center_size(rect.center(), g.size() + vec2(28.0, 14.0));
+                    p.rect_filled(pr, pr.height() / 2.0, a(Color32::BLACK, 170));
+                    p.galley(pr.center() - g.size() / 2.0, g, TEXT);
+                }
 
                 // Nama muncul saat kursor di atas kartu.
                 if hov {
@@ -1708,20 +2002,12 @@ impl App {
                     menu_draw = Some((idx, dots));
                 }
 
-                // Baris bawah: lencana status kiri, tombol putar dan hapus kanan.
+                // Baris bawah: diagram monitor di kiri; pakai, preview, hapus di kanan.
                 let bd = 30.0;
                 let cy = rect.bottom() - 14.0 - bd / 2.0;
                 let tr = Rect::from_center_size(pos2(rect.right() - 14.0 - bd / 2.0, cy), Vec2::splat(bd));
                 let pl = Rect::from_center_size(pos2(tr.left() - 8.0 - bd / 2.0, cy), Vec2::splat(bd));
-
-                let resp = ui.interact(pl, Id::new(("play", idx)), Sense::click());
-                hand(ui, &resp);
-                p.circle_filled(pl.center(), bd / 2.0, if resp.hovered() { a(CORAL, 210) } else { a(Color32::BLACK, 150) });
-                p.circle_stroke(pl.center(), bd / 2.0, Stroke::new(1.0_f32, a(Color32::WHITE, 30)));
-                draw_icon(&p, pl.center() + vec2(1.0, 0.0), 15.0, Ic::PlayOutline, Color32::WHITE);
-                if resp.clicked() && !missing {
-                    act = Some(Act::Assign(idx, apply_target));
-                }
+                let ck = Rect::from_center_size(pos2(pl.left() - 8.0 - bd / 2.0, cy), Vec2::splat(bd));
 
                 let resp = ui.interact(tr, Id::new(("remove", idx)), Sense::click());
                 hand(ui, &resp);
@@ -1732,38 +2018,72 @@ impl App {
                     act = Some(Act::Remove(idx));
                 }
 
-                let (lab, lcol): (String, Color32) = if missing {
-                    ("File hilang".to_string(), Color32::from_rgb(0xFF, 0x8A, 0x80))
-                } else if active {
-                    ("Dipakai".to_string(), GREEN)
+                let resp = ui.interact(pl, Id::new(("play", idx)), Sense::click());
+                hand(ui, &resp);
+                let resp = resp.on_hover_text(if previewing { "Hentikan preview" } else { "Lihat preview" });
+                let pfill = if previewing {
+                    a(CORAL, 230)
+                } else if resp.hovered() {
+                    a(CORAL, 210)
                 } else {
-                    (infos.get(&item.path).cloned().unwrap_or_default(), MUTED)
+                    a(Color32::BLACK, 150)
                 };
-                let with_dot = missing || active;
-                let show_cnt = active && !missing;
-                let cnt = n_used.to_string();
-                let tw = text_w(&p, &lab, fb(12.5));
-                let cw = text_w(&p, &cnt, fb(13.0));
-                let mut chip_w = 14.0 + if with_dot { 14.0 } else { 0.0 } + tw + 14.0;
-                if show_cnt {
-                    chip_w += 15.0 + 22.0 + cw + 0.0;
+                p.circle_filled(pl.center(), bd / 2.0, pfill);
+                p.circle_stroke(pl.center(), bd / 2.0, Stroke::new(1.0_f32, a(Color32::WHITE, 30)));
+                if previewing {
+                    draw_icon(&p, pl.center(), 15.0, Ic::PauseBars, Color32::WHITE);
+                } else {
+                    draw_icon(&p, pl.center() + vec2(1.0, 0.0), 15.0, Ic::PlayOutline, Color32::WHITE);
                 }
-                let chip = Rect::from_min_size(pos2(rect.left() + 14.0, cy - 15.0), vec2(chip_w, 30.0));
-                p.rect_filled(chip, 15.0, a(Color32::BLACK, 150));
-                p.rect_stroke(chip, 15.0, Stroke::new(1.0_f32, a(Color32::WHITE, 26)));
-                let mut x = chip.left() + 14.0;
-                if with_dot {
-                    p.circle_filled(pos2(x + 4.0, cy), 4.0, lcol);
-                    x += 14.0;
+                if resp.clicked() && can_use {
+                    act = Some(Act::Preview(idx));
                 }
-                p.text(pos2(x, cy), Align2::LEFT_CENTER, &lab, fb(12.5), lcol);
-                x += tw + 14.0;
-                if show_cnt {
-                    p.line_segment([pos2(x, cy - 8.0), pos2(x, cy + 8.0)], Stroke::new(1.0_f32, a(Color32::WHITE, 45)));
-                    x += 15.0;
-                    draw_icon(&p, pos2(x + 8.0, cy), 17.0, Ic::Display, TEXT);
-                    x += 22.0;
-                    p.text(pos2(x, cy), Align2::LEFT_CENTER, &cnt, fb(13.0), TEXT);
+
+                let resp = ui.interact(ck, Id::new(("use", idx)), Sense::click());
+                hand(ui, &resp);
+                let resp = resp.on_hover_text("Pakai sebagai wallpaper");
+                p.circle_filled(ck.center(), bd / 2.0, if resp.hovered() { GRAD0 } else { CORAL });
+                draw_icon(&p, ck.center(), 16.0, Ic::Check, Color32::WHITE);
+                if resp.clicked() && can_use {
+                    if n <= 1 {
+                        act = Some(Act::Assign(idx, Some(0)));
+                    } else {
+                        menu = Some(idx);
+                    }
+                }
+
+                // Lencana kiri: susunan monitor (hijau = dipakai wallpaper ini).
+                if missing || importing_now {
+                    let (lab, lcol) = if missing {
+                        ("File hilang", Color32::from_rgb(0xFF, 0x8A, 0x80))
+                    } else {
+                        ("Menyalin…", MUTED)
+                    };
+                    let tw = text_w(&p, lab, fb(12.5));
+                    let chip = Rect::from_min_size(pos2(rect.left() + 14.0, cy - 15.0), vec2(tw + 28.0, 30.0));
+                    p.rect_filled(chip, 15.0, a(Color32::BLACK, 150));
+                    p.rect_stroke(chip, 15.0, Stroke::new(1.0_f32, a(Color32::WHITE, 26)));
+                    p.text(chip.center(), Align2::CENTER_CENTER, lab, fb(12.5), lcol);
+                } else {
+                    let (rels, size) = mon_layout(mons, 72.0, 18.0);
+                    let chip = Rect::from_min_size(pos2(rect.left() + 14.0, cy - 15.0), vec2(size.x + 24.0, 30.0));
+                    p.rect_filled(chip, 15.0, a(Color32::BLACK, 150));
+                    p.rect_stroke(chip, 15.0, Stroke::new(1.0_f32, a(Color32::WHITE, 26)));
+                    let origin = pos2(chip.left() + 12.0, cy - size.y / 2.0);
+                    for (i, rr) in rels.iter().enumerate() {
+                        let mr = rr.translate(origin.to_vec2());
+                        let on = used.get(i).copied().unwrap_or(false);
+                        if on {
+                            p.rect_filled(mr, 2.5, GREEN);
+                        } else {
+                            p.rect_filled(mr, 2.5, a(Color32::WHITE, 40));
+                            p.rect_stroke(mr, 2.5, Stroke::new(1.0_f32, a(Color32::WHITE, 110)));
+                        }
+                        if mr.width() >= 11.0 && mr.height() >= 11.0 {
+                            let tc = if on { Color32::from_rgb(0x0B, 0x2A, 0x14) } else { MUTED };
+                            p.text(mr.center(), Align2::CENTER_CENTER, (i + 1).to_string(), fb(9.0), tc);
+                        }
+                    }
                 }
             }
 
@@ -1772,18 +2092,19 @@ impl App {
                 let mut entries: Vec<(String, u8, usize)> = Vec::new();
                 if n > 1 {
                     for m in 0..n.min(4) {
-                        entries.push((format!("Pakai di Monitor {}", m + 1), 0, m));
+                        let (w, h) = mons.get(m).map(|x| (x.w, x.h)).unwrap_or((0, 0));
+                        entries.push((format!("Monitor {} · {}×{}", m + 1, w, h), 0, m));
                     }
                     entries.push(("Pakai di semua monitor".to_string(), 1, 0));
                 } else {
                     entries.push(("Pakai sebagai wallpaper".to_string(), 0, 0));
                 }
                 entries.push(("Hapus dari library".to_string(), 2, 0));
-                let (mw, eh) = (224.0, 36.0);
+                let (mw, eh) = (250.0, 36.0);
                 let mh = entries.len() as f32 * eh + 12.0;
                 let mr = Rect::from_min_size(pos2(dots.right() - mw, dots.bottom() + 4.0), vec2(mw, mh));
                 p.rect_filled(mr.expand(3.0), 17.0, a(Color32::BLACK, 90));
-                p.rect_filled(mr, 14.0, Color32::from_rgb(0x2C, 0x16, 0x20));
+                p.rect_filled(mr, 14.0, Color32::from_rgb(0x24, 0x12, 0x1A));
                 p.rect_stroke(mr, 14.0, Stroke::new(1.0_f32, a(BLUSH, 45)));
                 for (i, (label, kind, m)) in entries.iter().enumerate() {
                     let er = Rect::from_min_size(mr.min + vec2(6.0, 6.0 + i as f32 * eh), vec2(mw - 12.0, eh));
@@ -1820,13 +2141,23 @@ impl App {
         self.menu = menu;
 
         match act {
+            Some(Act::Preview(idx)) => self.toggle_preview(idx),
             Some(Act::Assign(idx, m)) => self.assign(idx, m),
             Some(Act::Remove(idx)) => {
                 self.menu = None;
                 let path = self.cfg.library.remove(idx).path;
+                if self.preview.as_deref() == Some(path.as_str()) {
+                    self.preview = None;
+                    self.pv_frames.clear();
+                    self.pv_loading = false;
+                }
                 self.thumbs.remove(&path);
                 self.info.remove(&path);
+                self.importing.remove(&path);
                 let _ = std::fs::remove_file(thumb_path(&path));
+                if in_library(&path) {
+                    let _ = std::fs::remove_file(&path);
+                }
                 let mut was_active = false;
                 for slot in self.cfg.assigned.iter_mut() {
                     if slot.as_deref() == Some(path.as_str()) {
@@ -1840,6 +2171,16 @@ impl App {
                 }
             }
             None => {}
+        }
+        self.fab(ui);
+    }
+
+    /// Tombol tambah mengambang di kanan bawah.
+    fn fab(&mut self, ui: &mut egui::Ui) {
+        let r = ui.max_rect();
+        let rect = Rect::from_center_size(pos2(r.right() - 28.0, r.bottom() - 56.0), Vec2::splat(56.0));
+        if fab_at(ui, rect, Id::new("fab_add")).clicked() {
+            self.pick_files();
         }
     }
 
@@ -1933,6 +2274,9 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if !self.pv_frames.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
 
         // Seret-lepas file ke jendela = tambah ke library.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
