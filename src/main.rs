@@ -1,2010 +1,798 @@
-// Featherpaper UI: library wallpaper, pengaturan, dan kontrol engine.
+// Featherpaper engine 0.2.0
 //
-// UI ini hanya mengatur konfigurasi lalu menjalankan featherpaper.exe (engine) di latar
-// belakang. Menutup UI tidak menghentikan wallpaper; pakai tombol "Hentikan".
-// Konfigurasi disimpan di %APPDATA%\Featherpaper\config.json.
+// Yang dikerjakan:
+//   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
+//   2. Video diputar loop di tiap jendela oleh mpv (hardware decoding).
+//   3. Pause otomatis per monitor kalau ada jendela yang menutupi seluruh monitor itu
+//      (fullscreen exclusive dan borderless diperlakukan sama).
 //
-// Tampilan mengikuti desain "Warm Sunset Mica" (Stitch). Semua ikon digambar sendiri lewat
-// painter (tanpa file gambar/ikon tambahan). Font: Plus Jakarta Sans kalau ada di folder
-// `fonts` di samping exe, kalau tidak Segoe UI bawaan Windows.
-#![windows_subsystem = "windows"]
-#![allow(dead_code)]
+// Pemakaian:
+//   featherpaper.exe <wallpaper-monitor-1> [<wallpaper-monitor-2> ...] [--pause-all] [--free-on-pause]
+//                    [--pause-battery] [--scale fill|fit|stretch] [--volume 0-100] [--mpv C:\path\mpv.exe]
+//   Satu file untuk satu monitor (urut dari kiri ke kanan). "-" = monitor itu dikosongkan.
+//   Kalau file lebih sedikit dari monitor, file terakhir dipakai untuk sisanya.
+//   Biasanya dijalankan oleh featherpaper-ui.exe, bukan manual.
+//
+// Catatan: mpv.exe dicari di folder yang sama dengan featherpaper.exe, lalu di PATH.
 
-use std::collections::HashMap;
-use std::f32::consts::PI;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
-use serde::{Deserialize, Serialize};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, LPARAM, RECT, TRUE};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
-use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Featherpaper";
-const ICON_PNG: &[u8] = include_bytes!("../../assets/icon-256.png");
+/// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
+const TOLERANCE: i32 = 2;
 
-// Palet: gelap kemerahan (maroon) dengan aksen coral-rose.
-const CORAL: Color32 = Color32::from_rgb(0xEA, 0x4C, 0x66);
-const PEACH: Color32 = Color32::from_rgb(0xFF, 0xA3, 0xAE);
-const BLUSH: Color32 = Color32::from_rgb(0xDE, 0x8E, 0x9E);
-const GRAD0: Color32 = Color32::from_rgb(0xFF, 0x84, 0x92);
-const NAV0: Color32 = Color32::from_rgb(0xEC, 0x5A, 0x6E);
-const NAV1: Color32 = Color32::from_rgb(0xC4, 0x3A, 0x57);
-const BG: Color32 = Color32::from_rgb(0x12, 0x09, 0x0D);
-const BG_TOP: Color32 = Color32::from_rgb(0x1C, 0x0B, 0x13);
-const BG_TITLE: Color32 = Color32::from_rgb(0x10, 0x0A, 0x0D);
-const SIDEBAR: Color32 = Color32::from_rgb(0x24, 0x12, 0x1A);
-const CARD: Color32 = Color32::from_rgb(0x26, 0x15, 0x1C);
-const CARD_HI: Color32 = Color32::from_rgb(0x32, 0x1A, 0x24);
-/// Latar baris pengaturan: putih sangat tipis di atas background.
-const ROW: Color32 = Color32::from_rgba_premultiplied(11, 11, 11, 11);
-const TEXT: Color32 = Color32::from_rgb(0xFF, 0xF6, 0xF7);
-const MUTED: Color32 = Color32::from_rgb(0xC9, 0xB2, 0xB9);
-const SUBTLE: Color32 = Color32::from_rgb(0x80, 0x6C, 0x73);
-const GREEN: Color32 = Color32::from_rgb(0x4F, 0xD9, 0x6B);
-const DANGER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x3A);
+/// Kelas jendela yang selalu diabaikan saat mendeteksi fullscreen
+/// (desktop, taskbar, overlay yang tampil terus, dan jendela wallpaper kita sendiri).
+const IGNORED_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "FeatherpaperWall",
+    "CEF-OSC-WIDGET",
+    "FeatherpaperTray",
+];
 
-// Ukuran bingkai jendela
-const TITLE_H: f32 = 46.0;
-const SIDE_W: f32 = 230.0;
-const WIN_RADIUS: f32 = 16.0;
+/// Dengan --free-on-pause: berapa lama wallpaper harus pause sebelum proses mpv ditutup.
+const FREE_AFTER: Duration = Duration::from_secs(10);
 
-// ---------------------------------------------------------------------------
-// Konfigurasi
-// ---------------------------------------------------------------------------
+static DIRTY: AtomicBool = AtomicBool::new(true);
+static QUIT: AtomicBool = AtomicBool::new(false);
+/// Pause manual lewat menu tray.
+static MANUAL_PAUSE: AtomicBool = AtomicBool::new(false);
+/// Id pesan "TaskbarCreated" (dikirim Windows saat Explorer restart; ikon tray harus dipasang lagi).
+static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
 
-#[derive(Serialize, Deserialize, Clone, Default)]
-struct Item {
-    path: String,
-    name: String,
-    #[serde(default)]
-    fav: bool,
+const WM_TRAY: u32 = WM_APP + 1;
+const TRAY_OPEN: usize = 1;
+const TRAY_PAUSE: usize = 2;
+const TRAY_EXIT: usize = 3;
+
+/// Job Object: semua proses mpv ikut mati kalau featherpaper.exe berhenti (termasuk di-kill paksa).
+unsafe fn make_job() -> Option<HANDLE> {
+    let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(
+        job,
+        JobObjectExtendedLimitInformation,
+        &info as *const _ as *const core::ffi::c_void,
+        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+    )
+    .ok()?;
+    Some(job) // handle sengaja tidak ditutup selama program hidup
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
-#[serde(default)]
-struct Config {
-    library: Vec<Item>,
-    /// Wallpaper terpilih untuk tiap monitor (urut kiri ke kanan). None = kosong.
-    assigned: Vec<Option<String>>,
-    pause_all: bool,
-    free_on_pause: bool,
-    autostart: bool,
-    /// Pause saat laptop memakai baterai.
-    pause_battery: bool,
-    /// "fill" (default, kosong dianggap fill), "fit", atau "stretch".
+fn assign_job(job: Option<HANDLE>, child: &Child) {
+    if let Some(j) = job {
+        unsafe {
+            let _ = AssignProcessToJobObject(j, HANDLE(child.as_raw_handle() as _));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ikon tray (jendela tersembunyi + menu klik kanan)
+// ---------------------------------------------------------------------------
+
+fn open_ui() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let _ = Command::new(dir.join("featherpaper-ui.exe")).spawn();
+        }
+    }
+}
+
+unsafe fn show_tray_menu(hwnd: HWND) {
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let paused = MANUAL_PAUSE.load(Ordering::Relaxed);
+    let _ = AppendMenuW(menu, MF_STRING, TRAY_OPEN, w!("Buka Featherpaper"));
+    let _ = AppendMenuW(
+        menu,
+        if paused { MF_STRING | MF_CHECKED } else { MF_STRING },
+        TRAY_PAUSE,
+        w!("Pause wallpaper"),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, TRAY_EXIT, w!("Keluar"));
+
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(hwnd); // supaya menu tertutup saat klik di luar
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        None,
+    );
+    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+    let _ = DestroyMenu(menu);
+
+    match cmd.0 as usize {
+        TRAY_OPEN => open_ui(),
+        TRAY_PAUSE => {
+            MANUAL_PAUSE.fetch_xor(true, Ordering::SeqCst);
+            DIRTY.store(true, Ordering::Relaxed);
+        }
+        TRAY_EXIT => QUIT.store(true, Ordering::SeqCst),
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_msg = TASKBAR_MSG.load(Ordering::Relaxed);
+    if taskbar_msg != 0 && msg == taskbar_msg {
+        // Explorer restart: pasang ulang ikon tray.
+        let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap_or_default().into();
+        let _ = tray_add(hwnd, hinst);
+        return LRESULT(0);
+    }
+    match msg {
+        WM_TRAY => {
+            match (lparam.0 as u32) & 0xFFFF {
+                WM_RBUTTONUP => show_tray_menu(hwnd),
+                WM_LBUTTONDBLCLK => open_ui(),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        // taskkill tanpa /F mengirim WM_CLOSE: berhenti dengan rapi (ikon tray ikut hilang).
+        WM_CLOSE => {
+            QUIT.store(true, Ordering::SeqCst);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn tray_add(hwnd: HWND, hinst: HINSTANCE) -> NOTIFYICONDATAW {
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAY;
+    // Ikon aplikasi ditanam sebagai resource nomor 1 (lihat build.rs).
+    nid.hIcon = LoadIconW(hinst, PCWSTR(1usize as *const u16)).unwrap_or_default();
+    let tip: Vec<u16> = "Featherpaper".encode_utf16().collect();
+    nid.szTip[..tip.len()].copy_from_slice(&tip);
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    nid
+}
+
+/// Jalankan ulang engine dengan argumen yang sama (dipakai saat susunan monitor berubah).
+fn restart_self() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe)
+            .args(std::env::args().skip(1))
+            .creation_flags(0x0800_0000) // tanpa jendela console
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
+/// Cetak pesan error lalu tunggu Enter, supaya jendela console tidak langsung menutup
+/// (penting kalau exe dibuka dengan klik ganda).
+fn fail(msg: &str) {
+    eprintln!("{msg}");
+    eprintln!();
+    eprintln!("Tekan Enter untuk menutup...");
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+}
+
+// ---------------------------------------------------------------------------
+// Pemutar (satu mpv per monitor)
+// ---------------------------------------------------------------------------
+
+struct Wall {
+    index: usize,
+    hwnd: HWND,
+    video: String,
+    /// None = proses mpv sedang ditutup (mode --free-on-pause) untuk membebaskan RAM.
+    child: Option<Child>,
+    pipe: String,
+    paused: bool,
+    /// Sejak kapan wallpaper ini pause (untuk --free-on-pause).
+    paused_since: Option<Instant>,
+    opts: PlayOpts,
+}
+
+/// Opsi pemutaran yang sama untuk tiap monitor (kecuali suara: hanya satu monitor).
+#[derive(Clone)]
+struct PlayOpts {
+    /// "fill" (isi penuh, sisi dipotong), "fit" (utuh, ada bingkai hitam), "stretch" (diregangkan).
     scale: String,
-    /// 0 = tanpa suara. Suara hanya keluar dari satu monitor.
     volume: u32,
+    /// Hanya satu monitor yang mengeluarkan suara.
+    audio: bool,
 }
 
-fn config_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Featherpaper").join("config.json")
-}
-
-fn load_config() -> Config {
-    std::fs::read_to_string(config_path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
-fn save_config(cfg: &Config) {
-    let p = config_path();
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(t) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(p, t);
+/// True kalau laptop sedang memakai baterai (tidak tercolok).
+fn on_battery() -> bool {
+    unsafe {
+        let mut st = SYSTEM_POWER_STATUS::default();
+        GetSystemPowerStatus(&mut st).is_ok() && st.ACLineStatus == 0
     }
 }
 
-// ---------------------------------------------------------------------------
-// Sistem: monitor, engine, autostart
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-struct Mon {
-    w: i32,
-    h: i32,
-    primary: bool,
+impl Wall {
+    /// Kirim perintah pause/resume ke mpv lewat named pipe.
+    /// Return true kalau berhasil (atau tidak ada perubahan).
+    fn set_paused(&mut self, pause: bool) -> bool {
+        if self.paused == pause {
+            return true;
+        }
+        let cmd = format!(
+            "{{\"command\":[\"set_property\",\"pause\",{}]}}\n",
+            if pause { "true" } else { "false" }
+        );
+        if let Ok(mut f) = OpenOptions::new().write(true).open(&self.pipe) {
+            if f.write_all(cmd.as_bytes()).is_ok() {
+                self.paused = pause;
+                return true;
+            }
+        }
+        false // pipe belum siap; dicoba lagi di siklus berikutnya
+    }
 }
 
-unsafe extern "system" fn mon_cb(_m: HMONITOR, _dc: HDC, rc: *mut RECT, lparam: LPARAM) -> BOOL {
+fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str, opts: &PlayOpts) -> std::io::Result<Child> {
+    let mut cmd = Command::new(mpv);
+    cmd.arg(format!("--wid={}", hwnd.0 as isize))
+        .arg(format!("--input-ipc-server={}", pipe))
+        .args([
+            // Pangkas fitur mpv yang tidak dipakai wallpaper.
+            "--no-config",
+            "--load-scripts=no",
+            "--ytdl=no",
+            "--sid=no",
+            "--cache=no",
+            "--loop-file=inf",
+            "--image-display-duration=inf", // gambar diam tetap tampil
+            "--hwdec=auto-safe",
+            "--osc=no",
+            "--osd-level=0",
+            "--input-default-bindings=no",
+            "--input-vo-keyboard=no",
+            "--cursor-autohide=no",
+            "--force-window=yes",
+            "--idle=no",
+            "--really-quiet",
+            "--no-terminal",
+            "--scale=bilinear",
+            "--dscale=bilinear",
+            "--cscale=bilinear",
+            "--demuxer-max-bytes=16MiB",
+            "--demuxer-max-back-bytes=4MiB",
+        ]);
+    match opts.scale.as_str() {
+        "fit" => {
+            cmd.arg("--panscan=0.0");
+        }
+        "stretch" => {
+            cmd.args(["--panscan=0.0", "--keepaspect=no"]);
+        }
+        _ => {
+            cmd.arg("--panscan=1.0"); // fill: isi penuh, sisi berlebih dipotong
+        }
+    }
+    if opts.audio {
+        cmd.arg(format!("--volume={}", opts.volume.min(100)));
+    } else {
+        cmd.arg("--no-audio");
+    }
+    cmd.arg(video)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// Window procedure untuk jendela wallpaper: cukup serahkan semuanya ke Windows.
+unsafe extern "system" fn wall_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+// ---------------------------------------------------------------------------
+// Menempelkan jendela ke belakang ikon desktop (WorkerW)
+// ---------------------------------------------------------------------------
+
+unsafe extern "system" fn find_workerw_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let out = &mut *(lparam.0 as *mut isize);
+    // Jendela yang memegang ikon desktop (SHELLDLL_DefView); WorkerW tepat setelahnya
+    // adalah tempat kita menempel.
+    if FindWindowExW(hwnd, HWND::default(), w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok() {
+        if let Ok(ww) = FindWindowExW(HWND::default(), hwnd, w!("WorkerW"), PCWSTR::null()) {
+            *out = ww.0 as isize;
+        }
+    }
+    TRUE
+}
+
+unsafe fn find_wallpaper_parent() -> HWND {
+    let progman = FindWindowW(w!("Progman"), PCWSTR::null()).unwrap_or_default();
+
+    // Pesan tidak terdokumentasi: minta Explorer membuat WorkerW di belakang ikon.
+    let mut result: usize = 0;
+    let _ = SendMessageTimeoutW(
+        progman,
+        0x052C,
+        WPARAM(0xD),
+        LPARAM(1),
+        SMTO_NORMAL,
+        1000,
+        Some(&mut result as *mut usize),
+    );
+
+    let mut ww: isize = 0;
+    let _ = EnumWindows(Some(find_workerw_cb), LPARAM(&mut ww as *mut isize as isize));
+
+    if ww == 0 {
+        // Susunan baru (Windows 11 24H2): WorkerW menjadi anak dari Progman.
+        if let Ok(w) = FindWindowExW(progman, HWND::default(), w!("WorkerW"), PCWSTR::null()) {
+            ww = w.0 as isize;
+        }
+    }
+    if ww == 0 {
+        ww = progman.0 as isize;
+    }
+    HWND(ww as _)
+}
+
+// ---------------------------------------------------------------------------
+// Monitor
+// ---------------------------------------------------------------------------
+
+unsafe extern "system" fn monitor_cb(_m: HMONITOR, _dc: HDC, rc: *mut RECT, lparam: LPARAM) -> BOOL {
     let list = &mut *(lparam.0 as *mut Vec<RECT>);
     list.push(*rc);
     TRUE
 }
 
-/// Daftar monitor, urut dari kiri ke kanan (sama dengan urutan di engine).
-fn list_monitors() -> Vec<Mon> {
+unsafe fn list_monitors() -> Vec<RECT> {
     let mut list: Vec<RECT> = Vec::new();
-    unsafe {
-        let _ = EnumDisplayMonitors(HDC::default(), None, Some(mon_cb), LPARAM(&mut list as *mut Vec<RECT> as isize));
-    }
+    let _ = EnumDisplayMonitors(
+        HDC::default(),
+        None,
+        Some(monitor_cb),
+        LPARAM(&mut list as *mut Vec<RECT> as isize),
+    );
     list.sort_by_key(|r| (r.left, r.top));
-    let mons: Vec<Mon> = list
-        .iter()
-        .map(|r| Mon { w: r.right - r.left, h: r.bottom - r.top, primary: r.left == 0 && r.top == 0 })
-        .collect();
-    if mons.is_empty() {
-        vec![Mon { w: 1920, h: 1080, primary: true }]
-    } else {
-        mons
+    list
+}
+
+// ---------------------------------------------------------------------------
+// Deteksi jendela yang menutupi seluruh monitor
+// ---------------------------------------------------------------------------
+
+struct ScanCtx<'a> {
+    monitors: &'a [RECT],
+    /// Untuk tiap monitor: Some(judul jendela penutup) kalau tertutup.
+    covered: Vec<Option<String>>,
+}
+
+fn covers(win: &RECT, mon: &RECT) -> bool {
+    win.left <= mon.left + TOLERANCE
+        && win.top <= mon.top + TOLERANCE
+        && win.right >= mon.right - TOLERANCE
+        && win.bottom >= mon.bottom - TOLERANCE
+}
+
+unsafe extern "system" fn scan_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut ScanCtx);
+
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return TRUE;
     }
-}
 
-fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_default()
-}
+    // Jendela "cloaked" (misalnya app UWP yang tersembunyi, desktop virtual lain) dilewati.
+    let mut cloaked: u32 = 0;
+    let _ = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+    if cloaked != 0 {
+        return TRUE;
+    }
 
-/// Hentikan engine: minta berhenti dengan rapi dulu (ikon tray ikut hilang), paksa kalau perlu.
-fn stop_engine() {
-    let _ = Command::new("taskkill")
-        .args(["/IM", "featherpaper.exe"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    for _ in 0..10 {
-        if !engine_running() {
-            return;
+    // Overlay "click-through" (misalnya overlay FPS/recorder) dilewati.
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TRANSPARENT.0 != 0 {
+        return TRUE;
+    }
+
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(hwnd, &mut cls);
+    let class = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
+    if IGNORED_CLASSES.contains(&class.as_str()) {
+        return TRUE;
+    }
+
+    let mut r = RECT::default();
+    if GetWindowRect(hwnd, &mut r).is_err() {
+        return TRUE;
+    }
+
+    for (i, m) in ctx.monitors.iter().enumerate() {
+        if ctx.covered[i].is_none() && covers(&r, m) {
+            let mut title = [0u16; 128];
+            let t = GetWindowTextW(hwnd, &mut title);
+            let title = String::from_utf16_lossy(&title[..t.max(0) as usize]);
+            ctx.covered[i] = Some(if title.is_empty() { class.clone() } else { title });
         }
-        std::thread::sleep(Duration::from_millis(200));
     }
-    let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "featherpaper.exe"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    TRUE
 }
 
-fn engine_running() -> bool {
-    Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq featherpaper.exe", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("featherpaper.exe"))
-        .unwrap_or(false)
-}
-
-/// Jalankan engine sesuai konfigurasi. Ok(true) = jalan, Ok(false) = belum ada wallpaper dipilih.
-fn start_engine(cfg: &Config, n_mon: usize) -> Result<bool, String> {
-    let videos: Vec<String> = (0..n_mon)
-        .map(|i| {
-            cfg.assigned
-                .get(i)
-                .cloned()
-                .flatten()
-                .filter(|p| std::path::Path::new(p).exists())
-                .unwrap_or_else(|| "-".to_string())
-        })
-        .collect();
-    if videos.iter().all(|v| v == "-") {
-        return Ok(false);
-    }
-    let mut cmd = Command::new(exe_dir().join("featherpaper.exe"));
-    cmd.args(&videos);
-    if cfg.pause_all {
-        cmd.arg("--pause-all");
-    }
-    if cfg.free_on_pause {
-        cmd.arg("--free-on-pause");
-    }
-    if cfg.pause_battery {
-        cmd.arg("--pause-battery");
-    }
-    let scale = match cfg.scale.as_str() {
-        "fit" => "fit",
-        "stretch" => "stretch",
-        _ => "fill",
+unsafe fn scan_covered(monitors: &[RECT]) -> Vec<Option<String>> {
+    let mut ctx = ScanCtx {
+        monitors,
+        covered: vec![None; monitors.len()],
     };
-    cmd.arg("--scale").arg(scale);
-    if cfg.volume > 0 {
-        cmd.arg("--volume").arg(cfg.volume.min(100).to_string());
-    }
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| true)
-        .map_err(|e| format!("gagal menjalankan engine: {e}"))
-}
-
-fn set_autostart(on: bool) -> std::io::Result<()> {
-    use winreg::{enums::*, RegKey};
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _) = hkcu.create_subkey(RUN_KEY)?;
-    if on {
-        let exe = std::env::current_exe()?;
-        key.set_value(RUN_VALUE, &format!("\"{}\" --autostart", exe.display()))
-    } else {
-        match key.delete_value(RUN_VALUE) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    }
+    let _ = EnumWindows(Some(scan_cb), LPARAM(&mut ctx as *mut ScanCtx as isize));
+    ctx.covered
 }
 
 // ---------------------------------------------------------------------------
-// Thumbnail (frame pertama diambil lewat mpv, disimpan kecil di %APPDATA%)
+// Event dari Windows (tanpa polling terus-menerus)
 // ---------------------------------------------------------------------------
 
-fn thumbs_dir() -> PathBuf {
-    config_path().parent().map(|d| d.join("thumbs")).unwrap_or_default()
-}
-
-fn thumb_path(item_path: &str) -> PathBuf {
-    let h = item_path
-        .bytes()
-        .fold(0xcbf29ce484222325u64, |a, b| (a ^ b as u64).wrapping_mul(0x100000001b3));
-    thumbs_dir().join(format!("{h:016x}.png"))
-}
-
-/// Ambil satu frame dengan mpv, kecilkan ke 320x180, simpan sebagai PNG.
-fn make_thumb(item_path: &str) {
-    let out = thumb_path(item_path);
-    if out.exists() {
-        return;
-    }
-    let tmp = thumbs_dir().join(format!("tmp_{}", out.file_stem().unwrap_or_default().to_string_lossy()));
-    let _ = std::fs::create_dir_all(&tmp);
-    let _ = Command::new(exe_dir().join("mpv.exe"))
-        .args([
-            "--no-config",
-            "--no-audio",
-            "--hwdec=no",
-            "--start=10%",
-            "--frames=1",
-            "--vo=image",
-            "--vo-image-format=png",
-            "--really-quiet",
-            "--no-terminal",
-        ])
-        .arg(format!("--vo-image-outdir={}", tmp.display()))
-        .arg(item_path)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if let Ok(bytes) = std::fs::read(tmp.join("00000001.png")) {
-        if let Ok(img) = image::load_from_memory(&bytes) {
-            let _ = img.thumbnail(320, 180).save(&out);
-        }
-    }
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-/// Buat thumbnail untuk daftar file satu per satu di thread latar, lalu minta UI menggambar ulang.
-fn spawn_thumbs(paths: Vec<String>, ctx: egui::Context) {
-    if paths.is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        for p in paths {
-            make_thumb(&p);
-            ctx.request_repaint();
-        }
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Aplikasi
-// ---------------------------------------------------------------------------
-
-/// Buang karakter yang tidak ada di font (emoji, simbol) dan rapikan spasi.
-fn clean_name(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric() || c.is_ascii_punctuation() || *c == ' ')
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn shorten(s: &str, max: usize) -> String {
-    if s.chars().count() > max {
-        s.chars().take(max.saturating_sub(1)).collect::<String>() + "…"
-    } else {
-        s.to_string()
-    }
-}
-
-fn file_info(path: &str) -> String {
-    let ext = Path::new(path)
-        .extension()
-        .map(|e| e.to_string_lossy().to_uppercase())
-        .unwrap_or_default();
-    match std::fs::metadata(path) {
-        Ok(m) => {
-            let mb = m.len() as f64 / 1_048_576.0;
-            if mb >= 1.0 {
-                format!("{ext} · {mb:.0} MB")
-            } else {
-                format!("{ext} · {:.0} KB", m.len() as f64 / 1024.0)
-            }
-        }
-        Err(_) => ext,
-    }
-}
-
-/// 0 = video, 1 = GIF, 2 = gambar.
-fn kind_of(path: &str) -> u8 {
-    let ext = Path::new(path)
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "gif" => 1,
-        "jpg" | "jpeg" | "png" | "bmp" | "webp" => 2,
-        _ => 0,
-    }
-}
-
-type Thumb = (egui::TextureHandle, f32, f32);
-
-// ---------------------------------------------------------------------------
-// Alat gambar: warna, bentuk, gradasi
-// ---------------------------------------------------------------------------
-
-fn a(c: Color32, alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
-}
-
-fn lerp_c(x: Color32, y: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let l = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(l(x.r(), y.r()), l(x.g(), y.g()), l(x.b(), y.b()), l(x.a(), y.a()))
-}
-
-fn f(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
-}
-fn fb(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
-}
-fn fm(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Monospace)
-}
-
-fn text_w(p: &egui::Painter, text: &str, font: FontId) -> f32 {
-    p.layout_no_wrap(text.to_string(), font, TEXT).size().x
-}
-
-/// Teks satu baris yang dipotong dengan "…" kalau melebihi lebar.
-fn trunc_galley(p: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::single_section(text.to_string(), egui::text::TextFormat::simple(font, color));
-    job.wrap = egui::text::TextWrapping {
-        max_width: max_w.max(10.0),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    p.layout_job(job)
-}
-
-fn draw_trunc(p: &egui::Painter, pos: Pos2, text: &str, font: FontId, color: Color32, max_w: f32) {
-    let g = trunc_galley(p, text, font, color, max_w);
-    p.galley(pos, g, color);
-}
-
-/// Titik-titik tepi persegi bersudut membulat (urutan sudut: kiri-atas, kanan-atas, kanan-bawah, kiri-bawah).
-fn rounded_points(r: Rect, c: [f32; 4], seg: usize) -> Vec<Pos2> {
-    let mut v = Vec::new();
-    let corners = [
-        (pos2(r.min.x + c[0], r.min.y + c[0]), PI, c[0]),
-        (pos2(r.max.x - c[1], r.min.y + c[1]), 1.5 * PI, c[1]),
-        (pos2(r.max.x - c[2], r.max.y - c[2]), 0.0, c[2]),
-        (pos2(r.min.x + c[3], r.max.y - c[3]), 0.5 * PI, c[3]),
-    ];
-    for (center, a0, rad) in corners {
-        if rad <= 0.0 {
-            v.push(center);
-            continue;
-        }
-        for i in 0..=seg {
-            let ang = a0 + 0.5 * PI * (i as f32) / (seg as f32);
-            v.push(center + vec2(ang.cos(), ang.sin()) * rad);
-        }
-    }
-    v
-}
-
-/// Isi poligon cembung dengan warna per titik (gradasi) dan/atau tekstur. Dasarnya kipas segitiga dari pusat.
-fn fill_poly(
-    p: &egui::Painter,
-    pts: &[Pos2],
-    tex: Option<(egui::TextureId, Rect, Rect)>, // (id, uv, rect tujuan)
-    color: &dyn Fn(Pos2) -> Color32,
+unsafe extern "system" fn on_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
 ) {
-    if pts.len() < 3 {
+    // Hanya peduli perubahan pada jendela (bukan kursor, caret, dsb.).
+    if id_object == OBJID_WINDOW.0 && id_child == 0 && !hwnd.is_invalid() {
+        DIRTY.store(true, Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+fn main() {
+    let mut videos: Vec<String> = Vec::new();
+    let mut pause_all = false;
+    let mut free_on_pause = false;
+    let mut pause_battery = false;
+    let mut scale = String::from("fill");
+    let mut volume: u32 = 0;
+    let mut mpv_arg: Option<String> = None;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--pause-all" => pause_all = true,
+            "--free-on-pause" => free_on_pause = true,
+            "--pause-battery" => pause_battery = true,
+            "--scale" => scale = args.next().unwrap_or_else(|| "fill".into()),
+            "--volume" => volume = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--mpv" => mpv_arg = args.next(),
+            _ => videos.push(a),
+        }
+    }
+
+    if videos.is_empty() {
+        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--pause-battery] [--scale fill|fit|stretch] [--volume 0-100] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
         return;
     }
-    let mut mesh = match tex {
-        Some((id, _, _)) => egui::Mesh::with_texture(id),
-        None => egui::Mesh::default(),
-    };
-    let uv_of = |pos: Pos2| -> Pos2 {
-        match tex {
-            Some((_, uv, dest)) => {
-                let tx = (pos.x - dest.min.x) / dest.width();
-                let ty = (pos.y - dest.min.y) / dest.height();
-                pos2(uv.min.x + tx * uv.width(), uv.min.y + ty * uv.height())
-            }
-            None => egui::epaint::WHITE_UV,
-        }
-    };
-    let n = pts.len();
-    let mut cx = 0.0;
-    let mut cy = 0.0;
-    for q in pts {
-        cx += q.x;
-        cy += q.y;
-    }
-    let center = pos2(cx / n as f32, cy / n as f32);
-    mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: uv_of(center), color: color(center) });
-    for q in pts {
-        mesh.vertices.push(egui::epaint::Vertex { pos: *q, uv: uv_of(*q), color: color(*q) });
-    }
-    for i in 0..n {
-        mesh.add_triangle(0, (1 + i) as u32, (1 + (i + 1) % n) as u32);
-    }
-    p.add(egui::Shape::mesh(mesh));
-}
 
-fn hand(ui: &egui::Ui, resp: &egui::Response) {
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Ikon (digambar dengan painter di kotak 24x24)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq)]
-enum Ic {
-    Library,
-    Display,
-    Heart,
-    HeartFill,
-    Sliders,
-    Search,
-    Plus,
-    Upload,
-    Trash,
-    Play,
-    Pause,
-    Next,
-    Prev,
-    Volume,
-    VolumeOff,
-    Gauge,
-    Battery,
-    Power,
-    Gamepad,
-    Info,
-    Gear,
-    Chip,
-    Grid,
-    Scale,
-    PauseBars,
-    BatteryPlus,
-    PlayOutline,
-}
-
-fn arc_pts(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
-    (0..=n)
-        .map(|i| {
-            let t = a0 + (a1 - a0) * i as f32 / n as f32;
-            c + vec2(t.cos(), t.sin()) * r
-        })
-        .collect()
-}
-
-fn draw_icon(p: &egui::Painter, c: Pos2, size: f32, ic: Ic, col: Color32) {
-    let s = size / 24.0;
-    let pt = |x: f32, y: f32| pos2(c.x + (x - 12.0) * s, c.y + (y - 12.0) * s);
-    let st = Stroke::new((1.7 * s).max(1.1), col);
-    let line = |pts: &[(f32, f32)]| {
-        let v: Vec<Pos2> = pts.iter().map(|(x, y)| pt(*x, *y)).collect();
-        p.add(egui::Shape::line(v, st));
-    };
-    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pt(x0, y0), pt(x1, y1));
-    match ic {
-        Ic::Library => {
-            p.rect_stroke(rect(3.5, 5.0, 20.5, 19.0), 3.0 * s, st);
-            p.circle_stroke(pt(9.0, 10.0), 1.6 * s, st);
-            line(&[(4.0, 17.0), (9.5, 12.5), (13.0, 15.5), (16.0, 13.0), (20.0, 16.5)]);
-        }
-        Ic::Display => {
-            p.rect_stroke(rect(3.0, 4.5, 21.0, 16.5), 2.5 * s, st);
-            line(&[(12.0, 16.5), (12.0, 20.0)]);
-            line(&[(8.0, 20.0), (16.0, 20.0)]);
-        }
-        Ic::Heart | Ic::HeartFill => {
-            let hs = size / 36.0;
-            let pts: Vec<Pos2> = (0..48)
-                .map(|i| {
-                    let t = i as f32 / 48.0 * 2.0 * PI;
-                    let x = 16.0 * t.sin().powi(3);
-                    let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
-                    pos2(c.x + x * hs, c.y + (y - 2.5) * hs)
-                })
-                .collect();
-            if ic == Ic::HeartFill {
-                fill_poly(p, &pts, None, &|_| col);
-            } else {
-                p.add(egui::Shape::closed_line(pts, st));
-            }
-        }
-        Ic::Sliders => {
-            line(&[(4.0, 7.0), (20.0, 7.0)]);
-            line(&[(4.0, 12.0), (20.0, 12.0)]);
-            line(&[(4.0, 17.0), (20.0, 17.0)]);
-            for (x, y) in [(15.0, 7.0), (8.5, 12.0), (16.0, 17.0)] {
-                p.circle_filled(pt(x, y), 2.9 * s, SIDEBAR);
-                p.circle_stroke(pt(x, y), 2.4 * s, st);
-            }
-        }
-        Ic::Search => {
-            p.circle_stroke(pt(10.5, 10.5), 6.0 * s, st);
-            line(&[(15.0, 15.0), (20.0, 20.0)]);
-        }
-        Ic::Plus => {
-            line(&[(12.0, 5.0), (12.0, 19.0)]);
-            line(&[(5.0, 12.0), (19.0, 12.0)]);
-        }
-        Ic::Upload => {
-            line(&[(12.0, 16.0), (12.0, 5.0)]);
-            line(&[(8.0, 9.0), (12.0, 5.0), (16.0, 9.0)]);
-            line(&[(5.0, 15.0), (5.0, 19.0), (19.0, 19.0), (19.0, 15.0)]);
-        }
-        Ic::Trash => {
-            line(&[(4.5, 7.0), (19.5, 7.0)]);
-            line(&[(9.0, 7.0), (9.0, 4.5), (15.0, 4.5), (15.0, 7.0)]);
-            line(&[(6.5, 7.0), (7.5, 20.0), (16.5, 20.0), (17.5, 7.0)]);
-        }
-        Ic::Play => {
-            p.add(egui::Shape::convex_polygon(vec![pt(8.0, 5.0), pt(8.0, 19.0), pt(19.5, 12.0)], col, Stroke::NONE));
-        }
-        Ic::Pause => {
-            p.rect_filled(rect(6.5, 5.0, 10.5, 19.0), 1.2 * s, col);
-            p.rect_filled(rect(13.5, 5.0, 17.5, 19.0), 1.2 * s, col);
-        }
-        Ic::Next => {
-            p.add(egui::Shape::convex_polygon(vec![pt(6.0, 6.0), pt(6.0, 18.0), pt(15.0, 12.0)], col, Stroke::NONE));
-            p.rect_filled(rect(16.5, 6.0, 19.0, 18.0), 1.0 * s, col);
-        }
-        Ic::Prev => {
-            p.add(egui::Shape::convex_polygon(vec![pt(18.0, 6.0), pt(18.0, 18.0), pt(9.0, 12.0)], col, Stroke::NONE));
-            p.rect_filled(rect(5.0, 6.0, 7.5, 18.0), 1.0 * s, col);
-        }
-        Ic::Volume | Ic::VolumeOff => {
-            let poly: Vec<Pos2> = [(4.0, 10.0), (8.0, 10.0), (13.0, 5.5), (13.0, 18.5), (8.0, 14.0), (4.0, 14.0)]
-                .iter()
-                .map(|(x, y)| pt(*x, *y))
-                .collect();
-            p.add(egui::Shape::closed_line(poly, st));
-            if ic == Ic::Volume {
-                let arc = arc_pts(pt(13.0, 12.0), 5.0 * s, -0.75, 0.75, 8);
-                p.add(egui::Shape::line(arc, st));
-                let arc2 = arc_pts(pt(13.0, 12.0), 8.5 * s, -0.7, 0.7, 10);
-                p.add(egui::Shape::line(arc2, st));
-            } else {
-                line(&[(16.5, 9.5), (21.0, 14.5)]);
-                line(&[(21.0, 9.5), (16.5, 14.5)]);
-            }
-        }
-        Ic::Gauge => {
-            let arc = arc_pts(pt(12.0, 15.0), 8.5 * s, PI, 2.0 * PI, 16);
-            p.add(egui::Shape::line(arc, st));
-            line(&[(12.0, 15.0), (16.0, 9.5)]);
-            p.circle_filled(pt(12.0, 15.0), 1.4 * s, col);
-        }
-        Ic::Battery => {
-            p.rect_stroke(rect(2.5, 7.5, 19.0, 16.5), 2.0 * s, st);
-            p.rect_filled(rect(19.8, 10.5, 21.8, 13.5), 0.8 * s, col);
-            p.rect_filled(rect(5.0, 10.0, 12.0, 14.0), 0.8 * s, col);
-        }
-        Ic::Power => {
-            let arc = arc_pts(pt(12.0, 13.0), 7.0 * s, -PI / 2.0 + 0.75, -PI / 2.0 + 2.0 * PI - 0.75, 20);
-            p.add(egui::Shape::line(arc, st));
-            line(&[(12.0, 4.0), (12.0, 12.0)]);
-        }
-        Ic::Gamepad => {
-            p.rect_stroke(rect(2.5, 7.5, 21.5, 17.5), 5.0 * s, st);
-            line(&[(8.0, 10.5), (8.0, 14.5)]);
-            line(&[(6.0, 12.5), (10.0, 12.5)]);
-            p.circle_filled(pt(15.5, 11.2), 1.1 * s, col);
-            p.circle_filled(pt(18.0, 13.8), 1.1 * s, col);
-        }
-        Ic::Gear => {
-            let mut pts: Vec<Pos2> = Vec::new();
-            for k in 0..8 {
-                let base = k as f32 * PI / 4.0;
-                for (da, r) in [(-0.30_f32, 7.4_f32), (-0.19, 9.6), (0.19, 9.6), (0.30, 7.4)] {
-                    let ang = base + da;
-                    pts.push(pt(12.0 + r * ang.cos(), 12.0 + r * ang.sin()));
-                }
-            }
-            p.add(egui::Shape::closed_line(pts, st));
-            p.circle_stroke(pt(12.0, 12.0), 3.2 * s, st);
-        }
-        Ic::Chip => {
-            p.rect_stroke(rect(6.5, 6.5, 17.5, 17.5), 2.5 * s, st);
-            p.rect_stroke(rect(9.5, 9.5, 14.5, 14.5), 1.0 * s, st);
-            for v in [9.0_f32, 12.0, 15.0] {
-                line(&[(v, 3.5), (v, 6.5)]);
-                line(&[(v, 17.5), (v, 20.5)]);
-                line(&[(3.5, v), (6.5, v)]);
-                line(&[(17.5, v), (20.5, v)]);
-            }
-        }
-        Ic::Grid => {
-            for (x, y) in [(3.5_f32, 3.5_f32), (13.5, 3.5), (3.5, 13.5), (13.5, 13.5)] {
-                p.rect_stroke(rect(x, y, x + 7.0, y + 7.0), 2.2 * s, st);
-            }
-        }
-        Ic::Scale => {
-            p.rect_stroke(rect(3.0, 4.0, 21.0, 17.0), 2.5 * s, st);
-            line(&[(12.0, 17.0), (12.0, 20.5)]);
-            line(&[(8.0, 20.5), (16.0, 20.5)]);
-            line(&[(8.0, 11.0), (8.0, 8.0), (11.0, 8.0)]);
-            line(&[(16.0, 10.0), (16.0, 13.0), (13.0, 13.0)]);
-        }
-        Ic::PauseBars => {
-            p.rect_stroke(rect(6.0, 4.0, 10.5, 20.0), 2.0 * s, st);
-            p.rect_stroke(rect(13.5, 4.0, 18.0, 20.0), 2.0 * s, st);
-        }
-        Ic::BatteryPlus => {
-            p.rect_stroke(rect(5.0, 6.5, 19.0, 20.5), 3.0 * s, st);
-            p.rect_filled(rect(9.5, 3.5, 14.5, 6.5), 1.0 * s, col);
-            line(&[(12.0, 10.5), (12.0, 16.5)]);
-            line(&[(9.0, 13.5), (15.0, 13.5)]);
-        }
-        Ic::PlayOutline => {
-            let v: Vec<Pos2> = [(8.0_f32, 5.0_f32), (8.0, 19.0), (19.0, 12.0)].iter().map(|(x, y)| pt(*x, *y)).collect();
-            p.add(egui::Shape::closed_line(v, st));
-        }
-        Ic::Info => {
-            p.circle_stroke(pt(12.0, 12.0), 8.5 * s, st);
-            line(&[(12.0, 11.0), (12.0, 16.5)]);
-            p.circle_filled(pt(12.0, 7.8), 1.0 * s, col);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Widget buatan sendiri
-// ---------------------------------------------------------------------------
-
-fn btn_w(p: &egui::Painter, label: &str, icon: bool, pad: f32) -> f32 {
-    pad * 2.0 + if icon { 26.0 } else { 0.0 } + text_w(p, label, fb(13.5))
-}
-
-/// Tombol utama: bentuk pil dengan gradasi coral-rose, kilap tipis di tepi atas, halo lembut.
-fn gradient_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<Ic>) -> egui::Response {
-    let resp = ui.interact(rect, id, Sense::click());
-    hand(ui, &resp);
-    let p = ui.painter().clone();
-    let rad = rect.height() / 2.0;
-    let boost = if resp.hovered() { 1.7_f32 } else { 1.0_f32 };
-    for (g, al) in [(14.0_f32, 7.0_f32), (9.0, 11.0), (5.0, 17.0), (2.0, 26.0)] {
-        p.rect_filled(rect.expand(g), rad + g, a(CORAL, (al * boost) as u8));
-    }
-    let pts = rounded_points(rect, [rad; 4], 10);
-    let (x0, wd) = (rect.left(), rect.width());
-    let dim = if resp.is_pointer_button_down_on() { 0.12 } else { 0.0 };
-    fill_poly(&p, &pts, None, &|q| lerp_c(lerp_c(GRAD0, CORAL, (q.x - x0) / wd), Color32::BLACK, dim));
-    p.line_segment(
-        [pos2(rect.left() + rad, rect.top() + 1.0), pos2(rect.right() - rad, rect.top() + 1.0)],
-        Stroke::new(1.0, a(Color32::WHITE, 70)),
-    );
-    let g = p.layout_no_wrap(label.to_string(), fb(13.5), Color32::WHITE);
-    let iw = if icon.is_some() { 26.0 } else { 0.0 };
-    let mut x = rect.center().x - (iw + g.size().x) / 2.0;
-    if let Some(ic) = icon {
-        draw_icon(&p, pos2(x + 9.0, rect.center().y), 18.0, ic, Color32::WHITE);
-        x += iw;
-    }
-    p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
-    resp
-}
-
-/// Tombol sekunder: transparan dengan tepi tipis.
-fn ghost_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<Ic>) -> egui::Response {
-    let resp = ui.interact(rect, id, Sense::click());
-    hand(ui, &resp);
-    let p = ui.painter().clone();
-    let bg = if resp.hovered() { a(CORAL, 40) } else { a(PEACH, 20) };
-    let bd = if resp.hovered() { a(BLUSH, 100) } else { a(BLUSH, 64) };
-    p.rect_filled(rect, 8.0, bg);
-    p.rect_stroke(rect, 8.0, Stroke::new(1.0, bd));
-    let g = p.layout_no_wrap(label.to_string(), fb(13.0), TEXT);
-    let iw = if icon.is_some() { 24.0 } else { 0.0 };
-    let mut x = rect.center().x - (iw + g.size().x) / 2.0;
-    if let Some(ic) = icon {
-        draw_icon(&p, pos2(x + 8.0, rect.center().y), 16.0, ic, TEXT);
-        x += iw;
-    }
-    p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, TEXT);
-    resp
-}
-
-/// Tombol lembut lebar (mis. "Hentikan" di sidebar): putih transparan, sudut besar.
-fn soft_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<Ic>) -> egui::Response {
-    let resp = ui.interact(rect, id, Sense::click());
-    hand(ui, &resp);
-    let p = ui.painter().clone();
-    let bg = if resp.hovered() { a(Color32::WHITE, 30) } else { a(Color32::WHITE, 20) };
-    p.rect_filled(rect, 14.0, bg);
-    p.rect_stroke(rect, 14.0, Stroke::new(1.0, a(Color32::WHITE, 14)));
-    let g = p.layout_no_wrap(label.to_string(), fb(14.0), TEXT);
-    let iw = if icon.is_some() { 30.0 } else { 0.0 };
-    let mut x = rect.center().x - (iw + g.size().x) / 2.0;
-    if let Some(ic) = icon {
-        draw_icon(&p, pos2(x + 10.0, rect.center().y), 20.0, ic, TEXT);
-        x += iw;
-    }
-    p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, TEXT);
-    resp
-}
-
-/// Satu pilihan dalam deretan pilihan (Isi / Ukur / Rangkap): aktif = pil gradasi, lainnya = pil gelap.
-fn seg_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, active: bool) -> egui::Response {
-    let resp = ui.interact(rect, id, Sense::click());
-    hand(ui, &resp);
-    let p = ui.painter().clone();
-    let rad = rect.height() / 2.0;
-    if active {
-        let pts = rounded_points(rect, [rad; 4], 8);
-        let (x0, wd) = (rect.left(), rect.width());
-        fill_poly(&p, &pts, None, &|q| lerp_c(GRAD0, CORAL, (q.x - x0) / wd));
-        p.text(rect.center(), Align2::CENTER_CENTER, label, fb(13.0), Color32::WHITE);
-    } else {
-        p.rect_filled(rect, rad, a(Color32::WHITE, if resp.hovered() { 26 } else { 14 }));
-        p.text(rect.center(), Align2::CENTER_CENTER, label, f(13.0), TEXT);
-    }
-    resp
-}
-
-/// Latar jendela: dasar maroon, cahaya lembut di beberapa sudut, panel sidebar melayang.
-/// Semua dipotong mengikuti sudut membulat jendela (jendela transparan).
-fn clip_convex(subject: &[Pos2], clip: &[Pos2]) -> Vec<Pos2> {
-    let mut out: Vec<Pos2> = subject.to_vec();
-    let n = clip.len();
-    for i in 0..n {
-        if out.is_empty() {
-            break;
-        }
-        let (p0, p1) = (clip[i], clip[(i + 1) % n]);
-        let side = |q: Pos2| (p1.x - p0.x) * (q.y - p0.y) - (p1.y - p0.y) * (q.x - p0.x);
-        let input = std::mem::take(&mut out);
-        let m = input.len();
-        for j in 0..m {
-            let cur = input[j];
-            let prev = input[(j + m - 1) % m];
-            let (sc, sp) = (side(cur), side(prev));
-            let cross = |prev: Pos2, cur: Pos2, sp: f32, sc: f32| -> Pos2 {
-                let t = sp / (sp - sc);
-                prev + (cur - prev) * t
-            };
-            if sc >= 0.0 {
-                if sp < 0.0 {
-                    out.push(cross(prev, cur, sp, sc));
-                }
-                out.push(cur);
-            } else if sp >= 0.0 {
-                out.push(cross(prev, cur, sp, sc));
-            }
-        }
-    }
-    out
-}
-
-/// Cahaya bulat yang memudar ke tepi (susunan lingkaran transparan), dipotong ke bentuk jendela.
-fn glow(p: &egui::Painter, clip: &[Pos2], center: Pos2, r: f32, col: Color32, peak: u8) {
-    let steps = 14usize;
-    let per = ((peak as f32) / steps as f32).max(1.0) as u8;
-    for k in 0..steps {
-        let t = k as f32 / steps as f32;
-        let rr = r * (1.0 - t * 0.92);
-        let ring: Vec<Pos2> = (0..48)
-            .map(|i| {
-                let ang = i as f32 / 48.0 * 2.0 * PI;
-                center + vec2(ang.cos(), ang.sin()) * rr
-            })
-            .collect();
-        let poly = clip_convex(&ring, clip);
-        if poly.len() >= 3 {
-            p.add(egui::Shape::convex_polygon(poly, a(col, per), Stroke::NONE));
-        }
-    }
-}
-
-fn paint_window_bg(ctx: &egui::Context, full: Rect, rad: f32) {
-    let p = ctx.layer_painter(egui::LayerId::background());
-    let outline = rounded_points(full, [rad; 4], 10);
-    let (y0, h) = (full.top(), full.height());
-    fill_poly(&p, &outline, None, &|q| lerp_c(BG_TOP, BG, (q.y - y0) / h));
-    glow(&p, &outline, pos2(full.right() - 160.0, full.top() + 20.0), 560.0, Color32::from_rgb(0xB4, 0x2C, 0x48), 80);
-    glow(&p, &outline, pos2(full.left() + 110.0, full.top() + 330.0), 420.0, Color32::from_rgb(0x8C, 0x20, 0x3A), 70);
-    glow(&p, &outline, pos2(full.right() - 60.0, full.bottom() + 20.0), 380.0, Color32::from_rgb(0x70, 0x16, 0x2E), 50);
-
-    // Panel sidebar melayang.
-    let side = Rect::from_min_max(
-        pos2(full.left() + 14.0, full.top() + TITLE_H + 2.0),
-        pos2(full.left() + SIDE_W - 10.0, full.bottom() - 14.0),
-    );
-    let sp = rounded_points(side, [22.0; 4], 10);
-    let (sy0, sh) = (side.top(), side.height());
-    let top_c = a(Color32::from_rgb(0x52, 0x1E, 0x30), 215);
-    let bot_c = a(Color32::from_rgb(0x1E, 0x0D, 0x14), 235);
-    fill_poly(&p, &sp, None, &|q| lerp_c(top_c, bot_c, (q.y - sy0) / sh));
-    p.add(egui::Shape::closed_line(sp, Stroke::new(1.0, a(BLUSH, 22))));
-    p.add(egui::Shape::closed_line(outline, Stroke::new(1.0, a(BLUSH, 38))));
-}
-
-/// Chip filter: tinggi 32, aktif = latar coral transparan + tepi coral.
-fn chip_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, active: bool) -> egui::Response {
-    let resp = ui.interact(rect, id, Sense::click());
-    hand(ui, &resp);
-    let p = ui.painter().clone();
-    if active {
-        p.rect_filled(rect, 8.0, a(CORAL, 46));
-        p.rect_stroke(rect, 8.0, Stroke::new(1.0, CORAL));
-    } else {
-        p.rect_filled(rect, 8.0, a(Color32::WHITE, if resp.hovered() { 16 } else { 10 }));
-        p.rect_stroke(rect, 8.0, Stroke::new(1.0, a(BLUSH, 28)));
-    }
-    p.text(rect.center(), Align2::CENTER_CENTER, label, f(13.0), if active { TEXT } else { MUTED });
-    resp
-}
-
-/// Susun chip berderet dan lipat ke baris baru. Mengembalikan posisi relatif tiap chip dan tinggi total.
-fn flow_layout(p: &egui::Painter, labels: &[String], max_w: f32, h: f32, gap: f32) -> (Vec<Rect>, f32) {
-    let mut out = Vec::new();
-    let (mut x, mut y) = (0.0f32, 0.0f32);
-    for l in labels {
-        let wd = (text_w(p, l, f(13.0)) + 26.0).min(max_w);
-        if x > 0.0 && x + wd > max_w {
-            x = 0.0;
-            y += h + gap;
-        }
-        out.push(Rect::from_min_size(pos2(x, y), vec2(wd, h)));
-        x += wd + gap;
-    }
-    (out, y + h)
-}
-
-/// Saklar geser: trek gradasi saat hidup, kenop putih.
-fn toggle_at(ui: &mut egui::Ui, rect: Rect, id: Id, on: &mut bool) -> bool {
-    let resp = ui.interact(rect, id, Sense::click());
-    hand(ui, &resp);
-    let mut changed = false;
-    if resp.clicked() {
-        *on = !*on;
-        changed = true;
-    }
-    let t = ui.ctx().animate_bool(id, *on);
-    let p = ui.painter().clone();
-    let pts = rounded_points(rect, [rect.height() / 2.0; 4], 10);
-    let (x0, wd) = (rect.left(), rect.width());
-    let off = Color32::from_rgb(0x3E, 0x34, 0x3A);
-    fill_poly(&p, &pts, None, &|q| lerp_c(off, lerp_c(GRAD0, CORAL, (q.x - x0) / wd), t));
-    let r = rect.height() / 2.0 - 3.5;
-    let cx = egui::lerp((rect.left() + r + 3.5)..=(rect.right() - r - 3.5), t);
-    p.circle_filled(pos2(cx, rect.center().y + 0.5), r + 0.5, a(Color32::BLACK, 50));
-    p.circle_filled(pos2(cx, rect.center().y), r, Color32::from_rgb(0xFF, 0xF3, 0xEE));
-    changed
-}
-
-/// Slider 0-100. Mengembalikan (nilai berubah, pengguna selesai mengatur).
-fn slider_at(ui: &mut egui::Ui, rect: Rect, id: Id, val: &mut u32) -> (bool, bool) {
-    let resp = ui.interact(rect, id, Sense::click_and_drag());
-    hand(ui, &resp);
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 14.0, 4.0));
-    let mut changed = false;
-    if resp.is_pointer_button_down_on() || resp.dragged() {
-        if let Some(pp) = resp.interact_pointer_pos() {
-            let t = ((pp.x - track.left()) / track.width()).clamp(0.0, 1.0);
-            let nv = (t * 100.0).round() as u32;
-            if nv != *val {
-                *val = nv;
-                changed = true;
-            }
-        }
-    }
-    let p = ui.painter().clone();
-    let t = *val as f32 / 100.0;
-    let kx = track.left() + track.width() * t;
-    p.rect_filled(track, 2.0, a(Color32::WHITE, 60));
-    if t > 0.0 {
-        let fillr = Rect::from_min_max(track.min, pos2(kx, track.max.y));
-        let pts = rounded_points(fillr, [2.0; 4], 3);
-        let (x0, wd) = (track.left(), track.width());
-        fill_poly(&p, &pts, None, &|q| lerp_c(GRAD0, CORAL, (q.x - x0) / wd));
-    }
-    let halo = if resp.hovered() || resp.dragged() { 70 } else { 45 };
-    p.circle_filled(pos2(kx, track.center().y), 12.0, a(CORAL, halo));
-    p.circle_filled(pos2(kx, track.center().y), 8.0, Color32::from_rgb(0xFF, 0x7E, 0x8E));
-    p.circle_stroke(pos2(kx, track.center().y), 8.0, Stroke::new(1.5, a(Color32::WHITE, 150)));
-    (changed, resp.drag_stopped() || resp.clicked())
-}
-
-/// Lencana kecil di atas thumbnail ("Display 1"). Mengembalikan lebarnya.
-fn paint_pill(p: &egui::Painter, pos: Pos2, text: &str) -> f32 {
-    let g = p.layout_no_wrap(text.to_string(), fb(11.5), PEACH);
-    let size = g.size() + vec2(26.0, 8.0);
-    let r = Rect::from_min_size(pos, size);
-    p.rect_filled(r, size.y / 2.0, a(Color32::BLACK, 175));
-    p.rect_stroke(r, size.y / 2.0, Stroke::new(1.0, a(CORAL, 90)));
-    p.circle_filled(pos2(pos.x + 11.0, pos.y + size.y / 2.0), 3.0, CORAL);
-    p.galley(pos + vec2(19.0, 4.0), g, PEACH);
-    size.x
-}
-
-/// Gambar thumbnail (dipotong tengah, sudut atas membulat) atau gradasi hangat dengan label.
-fn paint_thumb(p: &egui::Painter, rect: Rect, round: [f32; 4], thumb: Option<&Thumb>, label: &str, seed: &str) {
-    let pts = rounded_points(rect, round, 8);
-    match thumb {
-        Some((tex, tw, th)) => {
-            let target = rect.width() / rect.height();
-            let (mut u, mut v) = (1.0f32, 1.0f32);
-            if tw / th > target {
-                u = target * th / tw;
-            } else {
-                v = tw / (target * th);
-            }
-            let uv = Rect::from_min_max(pos2(0.5 - u / 2.0, 0.5 - v / 2.0), pos2(0.5 + u / 2.0, 0.5 + v / 2.0));
-            fill_poly(p, &pts, Some((tex.id(), uv, rect)), &|_| Color32::WHITE);
-        }
+    // Cari mpv.exe: argumen --mpv, lalu folder exe ini, lalu PATH.
+    let mpv: PathBuf = match mpv_arg {
+        Some(p) => PathBuf::from(p),
         None => {
-            let h = seed.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
-            let c1 = Color32::from_rgb(0x5A + (h % 30) as u8, 0x2C + (h / 7 % 24) as u8, 0x3A + (h / 13 % 24) as u8);
-            let c2 = Color32::from_rgb(0x2A, 0x1E, 0x2A);
-            let (y0, hh) = (rect.top(), rect.height());
-            fill_poly(p, &pts, None, &|q| lerp_c(c1, c2, (q.y - y0) / hh));
-            if !label.is_empty() {
-                p.text(rect.center(), Align2::CENTER_CENTER, label, fm(15.0), a(Color32::WHITE, 150));
+            let beside = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("mpv.exe")));
+            match beside {
+                Some(p) if p.exists() => p,
+                _ => PathBuf::from("mpv"),
             }
         }
-    }
-}
-
-
-// ---------------------------------------------------------------------------
-// Kartu & baris pengaturan
-// ---------------------------------------------------------------------------
-
-/// Dasar satu baris pengaturan: kartu transparan, ikon besar, judul, penjelasan. `right_w` = lebar kontrol di kanan.
-fn row_base(ui: &mut egui::Ui, ic: Ic, title: &str, desc: &str, right_w: f32) -> Rect {
-    let wd = ui.available_width();
-    let p = ui.painter().clone();
-    let gt = p.layout_no_wrap(title.to_string(), fb(14.5), TEXT);
-    let gd = p.layout(desc.to_string(), f(12.5), MUTED, (wd - 76.0 - right_w - 24.0).max(120.0));
-    let total = gt.size().y + 3.0 + gd.size().y;
-    let h = (total + 28.0).max(58.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(wd, h), Sense::hover());
-    p.rect_filled(rect, 14.0, ROW);
-    draw_icon(&p, pos2(rect.left() + 34.0, rect.center().y), 28.0, ic, TEXT);
-    let ty = rect.center().y - total / 2.0;
-    let dy = ty + gt.size().y + 3.0;
-    p.galley(pos2(rect.left() + 70.0, ty), gt, TEXT);
-    p.galley(pos2(rect.left() + 70.0, dy), gd, MUTED);
-    rect
-}
-
-fn setting_row(ui: &mut egui::Ui, ic: Ic, title: &str, desc: &str, on: &mut bool) -> bool {
-    let rect = row_base(ui, ic, title, desc, 56.0);
-    let tr = Rect::from_center_size(pos2(rect.right() - 24.0 - 23.0, rect.center().y), vec2(46.0, 26.0));
-    toggle_at(ui, tr, Id::new(("toggle", title)), on)
-}
-
-fn setting_row_choice(ui: &mut egui::Ui, ic: Ic, title: &str, desc: &str, options: &[(&str, &str)], cur: &mut String) -> bool {
-    let p = ui.painter().clone();
-    let ws: Vec<f32> = options.iter().map(|(_, l)| text_w(&p, l, fb(13.0)) + 34.0).collect();
-    let total: f32 = ws.iter().sum::<f32>() + 6.0 * (options.len() as f32 - 1.0);
-    let rect = row_base(ui, ic, title, desc, total);
-    let mut changed = false;
-    let current: String = (if cur.is_empty() { "fill" } else { cur.as_str() }).to_string();
-    let mut x = rect.right() - 24.0 - total;
-    for (i, (key, label)) in options.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, rect.center().y - 15.0), vec2(ws[i], 30.0));
-        if seg_at(ui, r, Id::new(("choice", title, *key)), label, current == *key).clicked() && current != *key {
-            *cur = key.to_string();
-            changed = true;
-        }
-        x += ws[i] + 6.0;
-    }
-    changed
-}
-
-fn setting_row_slider(ui: &mut egui::Ui, ic: Ic, title: &str, desc: &str, val: &mut u32) -> (bool, bool) {
-    let rect = row_base(ui, ic, title, desc, 330.0);
-    let label = if *val == 0 { "Senyap".to_string() } else { format!("{}%", *val) };
-    let p = ui.painter().clone();
-    p.text(pos2(rect.right() - 28.0, rect.center().y), Align2::RIGHT_CENTER, label, f(13.5), if *val == 0 { MUTED } else { PEACH });
-    let sr = Rect::from_center_size(pos2(rect.right() - 28.0 - 66.0 - 14.0 - 110.0, rect.center().y), vec2(220.0, 28.0));
-    slider_at(ui, sr, Id::new(("slider", title)), val)
-}
-
-// ---------------------------------------------------------------------------
-// Aplikasi
-// ---------------------------------------------------------------------------
-
-#[derive(PartialEq, Clone, Copy)]
-enum Page {
-    Library,
-    Settings,
-}
-
-enum Ev {
-    Applied(Result<bool, String>, Vec<String>),
-    Stopped,
-    Running(bool),
-}
-
-enum Act {
-    Assign(usize, Option<usize>), // (item, monitor; None = semua)
-    Remove(usize),
-}
-
-struct App {
-    cfg: Config,
-    mons: Vec<Mon>,
-    n_mon: usize,
-    page: Page,
-    running: bool,
-    busy: bool,
-    reapply: bool,
-    pending: bool,
-    msg: String,
-    msg_at: Instant,
-    icon: egui::TextureHandle,
-    ctx: egui::Context,
-    /// Cache thumbnail: path wallpaper -> (tekstur, lebar, tinggi).
-    thumbs: HashMap<String, Thumb>,
-    /// Teks info per file, mis. "MP4 · 48 MB".
-    info: HashMap<String, String>,
-    /// 0 = semua, 1 = video, 2 = GIF, 3 = gambar.
-    filter: u8,
-    query: String,
-    /// Monitor yang dikendalikan bar player (0-based).
-    focus: usize,
-    tx: Sender<Ev>,
-    rx: Receiver<Ev>,
-    last_poll: Instant,
-    polling: bool,
-    drop_hover: bool,
-    /// Kartu yang menu "..."-nya sedang terbuka.
-    menu: Option<usize>,
-}
-
-fn decode_icon() -> (Vec<u8>, usize, usize) {
-    let img = image::load_from_memory(ICON_PNG).expect("ikon rusak").to_rgba8();
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    (img.into_raw(), w, h)
-}
-
-/// Pasang font: Plus Jakarta Sans (folder `fonts` di samping exe) kalau ada, kalau tidak Segoe UI.
-fn setup_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let wf = PathBuf::from(&win).join("Fonts");
-    let own = exe_dir().join("fonts");
-    let load = |cands: &[PathBuf]| -> Option<Vec<u8>> { cands.iter().find_map(|p| std::fs::read(p).ok()) };
-    let regular = load(&[own.join("PlusJakartaSans-Regular.ttf"), wf.join("segoeui.ttf")]);
-    let semibold = load(&[own.join("PlusJakartaSans-SemiBold.ttf"), wf.join("seguisb.ttf")]);
-    let mono = load(&[wf.join("consola.ttf")]);
-
-    let base_prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let base_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
-
-    let mut prop = base_prop.clone();
-    if let Some(b) = regular {
-        fonts.font_data.insert("ui-regular".to_string(), egui::FontData::from_owned(b));
-        prop.insert(0, "ui-regular".to_string());
-    }
-    let mut semi = prop.clone();
-    if let Some(b) = semibold {
-        fonts.font_data.insert("ui-semibold".to_string(), egui::FontData::from_owned(b));
-        semi.insert(0, "ui-semibold".to_string());
-    }
-    let mut mon = base_mono;
-    if let Some(b) = mono {
-        fonts.font_data.insert("ui-mono".to_string(), egui::FontData::from_owned(b));
-        mon.insert(0, "ui-mono".to_string());
-    }
-    fonts.families.insert(FontFamily::Proportional, prop);
-    fonts.families.insert(FontFamily::Name("semibold".into()), semi);
-    fonts.families.insert(FontFamily::Monospace, mon);
-    ctx.set_fonts(fonts);
-}
-
-fn setup_style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CARD;
-    v.extreme_bg_color = Color32::from_rgb(0x1C, 0x17, 0x1A);
-    v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = a(CORAL, 90);
-    v.selection.stroke = Stroke::new(1.0, PEACH);
-    v.hyperlink_color = PEACH;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, a(BLUSH, 30));
-    ctx.set_visuals(v);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = vec2(10.0, 10.0);
-        s.text_styles.insert(egui::TextStyle::Body, f(14.0));
-        s.text_styles.insert(egui::TextStyle::Button, f(14.0));
-        s.text_styles.insert(egui::TextStyle::Small, f(12.0));
-        s.visuals.interact_cursor = None;
-    });
-}
-
-impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        setup_fonts(&cc.egui_ctx);
-        setup_style(&cc.egui_ctx);
-        let (rgba, w, h) = decode_icon();
-        let icon = cc.egui_ctx.load_texture(
-            "icon",
-            egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba),
-            egui::TextureOptions::LINEAR,
-        );
-        let mons = list_monitors();
-        let n_mon = mons.len();
-        let mut cfg = load_config();
-        cfg.assigned.resize(n_mon.max(cfg.assigned.len()), None);
-        let missing: Vec<String> = cfg
-            .library
-            .iter()
-            .filter(|i| !thumb_path(&i.path).exists())
-            .map(|i| i.path.clone())
-            .collect();
-        spawn_thumbs(missing, cc.egui_ctx.clone());
-        let (tx, rx) = channel();
-        App {
-            cfg,
-            mons,
-            n_mon,
-            page: Page::Library,
-            running: engine_running(),
-            busy: false,
-            reapply: false,
-            pending: false,
-            msg: String::new(),
-            msg_at: Instant::now(),
-            icon,
-            ctx: cc.egui_ctx.clone(),
-            thumbs: HashMap::new(),
-            info: HashMap::new(),
-            filter: 0,
-            query: String::new(),
-            focus: 0,
-            tx,
-            rx,
-            last_poll: Instant::now(),
-            polling: false,
-            drop_hover: false,
-            menu: None,
-        }
-    }
-
-    fn say(&mut self, m: impl Into<String>) {
-        self.msg = m.into();
-        self.msg_at = Instant::now();
-    }
-
-    /// Muat thumbnail yang sudah jadi ke tekstur (dipanggil tiap frame; murah kalau sudah ada).
-    fn load_thumbs(&mut self) {
-        for item in &self.cfg.library {
-            if !self.info.contains_key(&item.path) {
-                self.info.insert(item.path.clone(), file_info(&item.path));
-            }
-            if self.thumbs.contains_key(&item.path) {
-                continue;
-            }
-            let tp = thumb_path(&item.path);
-            if !Path::new(&tp).exists() {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(&tp) {
-                if let Ok(img) = image::load_from_memory(&bytes) {
-                    let img = img.to_rgba8();
-                    let (w, h) = (img.width() as usize, img.height() as usize);
-                    let tex = self.ctx.load_texture(
-                        format!("thumb-{}", item.path),
-                        egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw()),
-                        egui::TextureOptions::LINEAR,
-                    );
-                    self.thumbs.insert(item.path.clone(), (tex, w as f32, h as f32));
-                }
-            }
-        }
-    }
-
-    fn save(&self) {
-        save_config(&self.cfg);
-    }
-
-    fn add_path(&mut self, path: PathBuf) {
-        let p = path.to_string_lossy().to_string();
-        if self.cfg.library.iter().any(|i| i.path == p) {
-            return;
-        }
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| p.clone());
-        self.cfg.library.push(Item { path: p.clone(), name, fav: false });
-        self.save();
-        spawn_thumbs(vec![p], self.ctx.clone());
-    }
-
-    fn pick_files(&mut self) {
-        if let Some(files) = rfd::FileDialog::new()
-            .add_filter(
-                "Video, GIF, gambar",
-                &["mp4", "webm", "mkv", "mov", "avi", "gif", "jpg", "jpeg", "png", "bmp", "webp"],
-            )
-            .pick_files()
-        {
-            for f in files {
-                self.add_path(f);
-            }
-        }
-    }
-
-    /// Terapkan konfigurasi: hentikan engine lama lalu jalankan yang baru, di thread latar (UI tidak macet).
-    fn apply(&mut self) {
-        if self.busy {
-            self.reapply = true;
-            return;
-        }
-        self.mons = list_monitors();
-        self.n_mon = self.mons.len();
-        if self.cfg.assigned.len() < self.n_mon {
-            self.cfg.assigned.resize(self.n_mon, None);
-        }
-        let missing: Vec<String> = (0..self.n_mon)
-            .filter(|&i| self.cfg.assigned[i].as_deref().map_or(false, |p| !Path::new(p).exists()))
-            .map(|i| (i + 1).to_string())
-            .collect();
-        self.pending = false;
-        self.busy = true;
-        self.save();
-        let cfg = self.cfg.clone();
-        let n = self.n_mon;
-        let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            stop_engine();
-            std::thread::sleep(Duration::from_millis(400));
-            let r = start_engine(&cfg, n);
-            let _ = tx.send(Ev::Applied(r, missing));
-            ctx.request_repaint();
-        });
-    }
-
-    fn stop(&mut self) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            stop_engine();
-            let _ = tx.send(Ev::Stopped);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll(&mut self, ctx: &egui::Context) {
-        while let Ok(ev) = self.rx.try_recv() {
-            match ev {
-                Ev::Applied(res, missing) => {
-                    self.busy = false;
-                    match res {
-                        Ok(true) => {
-                            self.running = true;
-                            if missing.is_empty() {
-                                self.say("Wallpaper diterapkan.");
-                            } else {
-                                self.say(format!("Diterapkan, tapi file untuk Monitor {} tidak ditemukan (dikosongkan).", missing.join(", ")));
-                            }
-                        }
-                        Ok(false) => {
-                            self.running = false;
-                            if missing.is_empty() {
-                                self.say("Belum ada wallpaper yang dipilih untuk monitor mana pun.");
-                            } else {
-                                self.say(format!("File untuk Monitor {} tidak ditemukan. Pilih wallpaper lain.", missing.join(", ")));
-                            }
-                        }
-                        Err(e) => {
-                            self.running = false;
-                            self.say(e);
-                        }
-                    }
-                    if self.reapply {
-                        self.reapply = false;
-                        self.apply();
-                    }
-                }
-                Ev::Stopped => {
-                    self.busy = false;
-                    self.running = false;
-                    self.say("Wallpaper dihentikan.");
-                    if self.reapply {
-                        self.reapply = false;
-                        self.apply();
-                    }
-                }
-                Ev::Running(b) => {
-                    self.polling = false;
-                    if !self.busy {
-                        self.running = b;
-                    }
-                }
-            }
-        }
-        // Cek berkala apakah engine masih hidup (mis. ditutup lewat menu tray).
-        if !self.busy && !self.polling && self.last_poll.elapsed() > Duration::from_secs(8) {
-            self.polling = true;
-            self.last_poll = Instant::now();
-            let tx = self.tx.clone();
-            let c = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(Ev::Running(engine_running()));
-                c.request_repaint();
-            });
-        }
-        if !self.msg.is_empty() && self.msg_at.elapsed() > Duration::from_secs(6) {
-            self.msg.clear();
-        }
-        ctx.request_repaint_after(Duration::from_secs(if self.msg.is_empty() { 5 } else { 1 }));
-    }
-
-    fn assign(&mut self, item: usize, mon: Option<usize>) {
-        let path = self.cfg.library[item].path.clone();
-        let n = self.n_mon;
-        self.cfg.assigned.resize(n.max(self.cfg.assigned.len()), None);
-        match mon {
-            Some(m) => self.cfg.assigned[m] = Some(path),
-            None => {
-                for slot in self.cfg.assigned.iter_mut().take(n) {
-                    *slot = Some(path.clone());
-                }
-            }
-        }
-        self.save();
-        self.apply();
-    }
-
-    fn item_name(&self, path: &str) -> String {
-        self.cfg
-            .library
-            .iter()
-            .find(|i| i.path == path)
-            .map(|i| clean_name(&i.name))
-            .unwrap_or_else(|| "(file hilang)".into())
-    }
-
-    // -----------------------------------------------------------------------
-    // Bingkai jendela
-    // -----------------------------------------------------------------------
-
-    fn title_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let bar = ui.max_rect();
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let drag = ui.interact(bar, Id::new("titlebar_drag"), Sense::click_and_drag());
-        if drag.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        if drag.double_clicked() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-        }
-        let p = ui.painter().clone();
-
-        // Kiri: ikon dan nama.
-        let icon_r = Rect::from_center_size(pos2(bar.left() + 38.0, bar.center().y), vec2(24.0, 24.0));
-        p.image(
-            self.icon.id(),
-            icon_r,
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        p.text(pos2(bar.left() + 58.0, bar.center().y), Align2::LEFT_CENTER, "Featherpaper", fb(14.0), TEXT);
-
-        // Kanan: minimize, maximize, tutup.
-        for (k, kind) in [(0usize, 2u8), (1, 1), (2, 0)] {
-            let r = Rect::from_min_size(pos2(bar.right() - 46.0 * (k as f32 + 1.0) - 6.0, bar.top()), vec2(46.0, bar.height()));
-            let resp = ui.interact(r, Id::new(("cap", kind)), Sense::click());
-            hand(ui, &resp);
-            if resp.hovered() {
-                let fill = if kind == 2 { DANGER } else { a(Color32::WHITE, 22) };
-                p.rect_filled(r.shrink2(vec2(4.0, 8.0)), 8.0, fill);
-            }
-            let c = r.center();
-            let st = Stroke::new(1.3, TEXT);
-            match kind {
-                0 => {
-                    p.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], st);
-                }
-                1 => {
-                    p.rect_stroke(Rect::from_center_size(c, Vec2::splat(10.0)), 2.0, st);
-                }
-                _ => {
-                    p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], st);
-                    p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], st);
-                }
-            }
-            if resp.clicked() {
-                match kind {
-                    2 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
-                    _ => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                }
-            }
-        }
-    }
-
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let p = ui.painter().clone();
-        let area = ui.max_rect();
-        let wd = ui.available_width();
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add_space(4.0);
-        for (page, label, ic) in [(Page::Library, "Library", Ic::Grid), (Page::Settings, "Pengaturan", Ic::Gear)] {
-            let (rect, _) = ui.allocate_exact_size(vec2(wd, 44.0), Sense::hover());
-            let resp = ui.interact(rect, Id::new(("nav", label)), Sense::click());
-            hand(ui, &resp);
-            let selected = self.page == page;
-            if selected {
-                let pts = rounded_points(rect, [14.0; 4], 8);
-                let (x0, gw) = (rect.left(), rect.width());
-                fill_poly(&p, &pts, None, &|q| lerp_c(NAV0, NAV1, (q.x - x0) / gw));
-                p.line_segment(
-                    [pos2(rect.left() + 14.0, rect.top() + 1.0), pos2(rect.right() - 14.0, rect.top() + 1.0)],
-                    Stroke::new(1.0, a(Color32::WHITE, 55)),
-                );
-            } else if resp.hovered() {
-                p.rect_filled(rect, 14.0, a(Color32::WHITE, 12));
-            }
-            let col = if selected { Color32::WHITE } else { Color32::from_rgb(0xE8, 0xD6, 0xDB) };
-            draw_icon(&p, pos2(rect.left() + 28.0, rect.center().y), 22.0, ic, col);
-            p.text(
-                pos2(rect.left() + 54.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                if selected { fb(14.5) } else { f(14.5) },
-                col,
-            );
-            if resp.clicked() {
-                self.page = page;
-            }
-        }
-
-        // Bawah: status singkat dan satu tombol.
-        let dot = if self.busy { PEACH } else if self.running { GREEN } else { SUBTLE };
-        let status = if self.busy {
-            "Menerapkan…"
-        } else if self.running {
-            "Wallpaper aktif"
-        } else {
-            "Wallpaper berhenti"
-        };
-        let bh = 46.0;
-        let br = Rect::from_min_size(pos2(area.left(), area.bottom() - bh), vec2(wd, bh));
-        let sy = br.top() - 22.0;
-        p.circle_filled(pos2(area.left() + 5.0, sy), 4.5, dot);
-        p.text(pos2(area.left() + 20.0, sy), Align2::LEFT_CENTER, status, f(12.5), TEXT);
-        let (label, ic) = if self.running { ("Hentikan", Ic::PauseBars) } else { ("Terapkan", Ic::PlayOutline) };
-        if soft_button_at(ui, br, Id::new("side_toggle"), label, Some(ic)).clicked() && !self.busy {
-            if self.running {
-                self.stop();
-            } else {
-                self.apply();
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Header halaman (ikon besar, judul, penjelasan, tombol tambah)
-    // -----------------------------------------------------------------------
-
-    fn page_header(&mut self, ui: &mut egui::Ui, ic: Ic, title: &str, sub: &str, add_btn: bool) {
-        let wd = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(wd, 62.0), Sense::hover());
-        let p = ui.painter().clone();
-        draw_icon(&p, pos2(rect.left() + 18.0, rect.top() + 24.0), 34.0, ic, TEXT);
-        p.text(pos2(rect.left() + 54.0, rect.top()), Align2::LEFT_TOP, title, fb(26.0), TEXT);
-        p.text(pos2(rect.left() + 54.0, rect.top() + 38.0), Align2::LEFT_TOP, sub, f(13.5), MUTED);
-        let mut add_clicked = false;
-        if add_btn {
-            let label = "Tambah";
-            let bw = btn_w(&p, label, true, 20.0);
-            let br = Rect::from_min_size(pos2(rect.right() - bw - 6.0, rect.top() + 8.0), vec2(bw, 40.0));
-            if gradient_button_at(ui, br, Id::new("add_btn"), label, Some(Ic::Plus)).clicked() {
-                add_clicked = true;
-            }
-        }
-        if !self.msg.is_empty() {
-            let g = p.layout_no_wrap(self.msg.clone(), f(12.5), PEACH);
-            p.galley(pos2(rect.left() + 4.0, rect.bottom() + 4.0), g, PEACH);
-            ui.add_space(22.0);
-        }
-        if add_clicked {
-            self.pick_files();
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Halaman Library
-    // -----------------------------------------------------------------------
-
-    fn library_page(&mut self, ui: &mut egui::Ui) {
-        self.page_header(ui, Ic::Grid, "Library", "Kelola koleksi wallpaper live kamu.", true);
-        ui.add_space(12.0);
-        self.load_thumbs();
-        let p = ui.painter().clone();
-        let empty = self.cfg.library.is_empty();
-
-        // Kosong: satu ajakan sederhana.
-        if empty {
-            ui.add_space(40.0);
-            let (dz, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
-            let hot = self.drop_hover;
-            p.rect_filled(dz, 20.0, a(CORAL, if hot { 30 } else { 8 }));
-            p.rect_stroke(dz, 20.0, Stroke::new(1.0_f32, if hot { CORAL } else { a(BLUSH, 50) }));
-            let c = dz.center();
-            p.text(pos2(c.x, c.y - 34.0), Align2::CENTER_CENTER, "Belum ada wallpaper", fb(18.0), TEXT);
-            p.text(pos2(c.x, c.y - 6.0), Align2::CENTER_CENTER, "Seret file video, GIF, atau gambar ke sini", f(13.0), MUTED);
-            let br = Rect::from_center_size(pos2(c.x, c.y + 40.0), vec2(150.0, 36.0));
-            if ghost_button_at(ui, br, Id::new("browse_empty"), "Pilih file", None).clicked() {
-                self.pick_files();
-            }
-            return;
-        }
-
-        // Pencarian hanya muncul kalau koleksi sudah banyak.
-        if self.cfg.library.len() > 8 {
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-            let sr = Rect::from_min_size(pos2(row.left(), row.top() + 1.0), vec2(280.0_f32.min(row.width()), 32.0));
-            p.rect_filled(sr, 16.0, a(Color32::WHITE, 14));
-            draw_icon(&p, pos2(sr.left() + 20.0, sr.center().y), 16.0, Ic::Search, MUTED);
-            let te_rect = Rect::from_min_max(pos2(sr.left() + 36.0, sr.top() + 3.0), pos2(sr.right() - 12.0, sr.bottom() - 3.0));
-            let te = ui.put(
-                te_rect,
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Cari...")
-                    .frame(false)
-                    .desired_width(te_rect.width()),
-            );
-            let focused = te.has_focus();
-            p.rect_stroke(sr, 16.0, Stroke::new(if focused { 1.5_f32 } else { 1.0_f32 }, if focused { CORAL } else { a(BLUSH, 40) }));
-            ui.add_space(14.0);
-        } else {
-            self.query.clear();
-        }
-
-        let q = self.query.trim().to_lowercase();
-        let visible: Vec<usize> = (0..self.cfg.library.len())
-            .filter(|&i| q.is_empty() || self.cfg.library[i].name.to_lowercase().contains(&q))
-            .collect();
-        if visible.is_empty() {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new("Tidak ada yang cocok.").color(MUTED));
-            });
-            return;
-        }
-
-        let thumbs = &self.thumbs;
-        let infos = &self.info;
-        let n = self.n_mon;
-        let assigned = self.cfg.assigned.clone();
-        let items = self.cfg.library.clone();
-        let mut act: Option<Act> = None;
-        let mut menu = self.menu;
-        let ptr = ui.input(|i| i.pointer.hover_pos());
-
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let avail_w = ui.available_width() - 4.0;
-            let gap = 20.0;
-            let cols = (((avail_w + gap) / (330.0 + gap)).floor() as usize).max(1);
-            let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-            let card_h = (card_w * 0.46).round().max(130.0);
-            let rows = (visible.len() + cols - 1) / cols;
-            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 20.0), Sense::hover());
-            let p = ui.painter().clone();
-            let rad = 20.0;
-            let mut menu_draw: Option<(usize, Rect)> = None;
-
-            for (k, &idx) in visible.iter().enumerate() {
-                let item = &items[idx];
-                let (r, c) = (k / cols, k % cols);
-                let min = area.min + vec2(c as f32 * (card_w + gap), r as f32 * (card_h + gap));
-                let rect = Rect::from_min_size(min, vec2(card_w, card_h));
-                let hov = ptr.map_or(false, |q| rect.contains(q));
-                let n_used = (0..n)
-                    .filter(|&m| assigned.get(m).and_then(|v| v.as_deref()) == Some(item.path.as_str()))
-                    .count();
-                let active = n_used > 0;
-                let missing = !Path::new(&item.path).exists();
-                let name = clean_name(&item.name);
-                let apply_target: Option<usize> = if n <= 1 { Some(0) } else { None };
-
-                // Seluruh kartu bisa diklik = pakai wallpaper ini (didaftarkan dulu, tombol di atasnya menyusul).
-                let body = ui.interact(rect, Id::new(("card", idx)), Sense::click());
-                hand(ui, &body);
-                let body = body.on_hover_text(name.clone());
-                if body.clicked() && !missing {
-                    act = Some(Act::Assign(idx, apply_target));
-                }
-
-                let ext = Path::new(&item.path)
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_uppercase())
-                    .unwrap_or_default();
-                paint_thumb(&p, rect, [rad; 4], thumbs.get(&item.path), &ext, &item.name);
-
-                // Gradasi gelap di bagian bawah supaya kontrol terbaca.
-                let gr = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 84.0), rect.right_bottom());
-                let gpts = rounded_points(gr, [0.0, 0.0, rad, rad], 8);
-                let (gy0, gh) = (gr.top(), gr.height());
-                fill_poly(&p, &gpts, None, &|q| a(Color32::BLACK, (((q.y - gy0) / gh).clamp(0.0, 1.0) * 215.0) as u8));
-
-                // Nama muncul saat kursor di atas kartu.
-                if hov {
-                    let g = trunc_galley(&p, &name, fb(12.5), TEXT, card_w - 100.0);
-                    let pr = Rect::from_min_size(rect.min + vec2(14.0, 14.0), g.size() + vec2(20.0, 10.0));
-                    p.rect_filled(pr, pr.height() / 2.0, a(Color32::BLACK, 150));
-                    p.galley(pr.min + vec2(10.0, 5.0), g, TEXT);
-                }
-
-                let bs = if active {
-                    Stroke::new(2.5_f32, CORAL)
-                } else if hov {
-                    Stroke::new(1.5_f32, a(CORAL, 150))
-                } else {
-                    Stroke::new(1.0_f32, a(BLUSH, 30))
-                };
-                p.rect_stroke(rect, rad, bs);
-
-                // Tombol "..." di pojok kanan atas.
-                let dots = Rect::from_center_size(pos2(rect.right() - 26.0, rect.top() + 26.0), vec2(32.0, 32.0));
-                let dresp = ui.interact(dots, Id::new(("dots", idx)), Sense::click());
-                hand(ui, &dresp);
-                let open_here = menu == Some(idx);
-                if hov || open_here {
-                    p.circle_filled(dots.center(), 16.0, a(Color32::BLACK, 120));
-                }
-                for dx in [-6.0_f32, 0.0, 6.0] {
-                    p.circle_filled(dots.center() + vec2(dx, 0.0), 2.0, Color32::WHITE);
-                }
-                if dresp.clicked() {
-                    menu = if open_here { None } else { Some(idx) };
-                }
-                if open_here {
-                    menu_draw = Some((idx, dots));
-                }
-
-                // Baris bawah: lencana status kiri, tombol putar dan hapus kanan.
-                let bd = 30.0;
-                let cy = rect.bottom() - 14.0 - bd / 2.0;
-                let tr = Rect::from_center_size(pos2(rect.right() - 14.0 - bd / 2.0, cy), Vec2::splat(bd));
-                let pl = Rect::from_center_size(pos2(tr.left() - 8.0 - bd / 2.0, cy), Vec2::splat(bd));
-
-                let resp = ui.interact(pl, Id::new(("play", idx)), Sense::click());
-                hand(ui, &resp);
-                p.circle_filled(pl.center(), bd / 2.0, if resp.hovered() { a(CORAL, 210) } else { a(Color32::BLACK, 150) });
-                p.circle_stroke(pl.center(), bd / 2.0, Stroke::new(1.0_f32, a(Color32::WHITE, 30)));
-                draw_icon(&p, pl.center() + vec2(1.0, 0.0), 15.0, Ic::PlayOutline, Color32::WHITE);
-                if resp.clicked() && !missing {
-                    act = Some(Act::Assign(idx, apply_target));
-                }
-
-                let resp = ui.interact(tr, Id::new(("remove", idx)), Sense::click());
-                hand(ui, &resp);
-                p.circle_filled(tr.center(), bd / 2.0, if resp.hovered() { DANGER } else { a(Color32::BLACK, 150) });
-                p.circle_stroke(tr.center(), bd / 2.0, Stroke::new(1.0_f32, a(Color32::WHITE, 30)));
-                draw_icon(&p, tr.center(), 15.0, Ic::Trash, Color32::WHITE);
-                if resp.clicked() {
-                    act = Some(Act::Remove(idx));
-                }
-
-                let (lab, lcol): (String, Color32) = if missing {
-                    ("File hilang".to_string(), Color32::from_rgb(0xFF, 0x8A, 0x80))
-                } else if active {
-                    ("Dipakai".to_string(), GREEN)
-                } else {
-                    (infos.get(&item.path).cloned().unwrap_or_default(), MUTED)
-                };
-                let with_dot = missing || active;
-                let show_cnt = active && !missing;
-                let cnt = n_used.to_string();
-                let tw = text_w(&p, &lab, fb(12.5));
-                let cw = text_w(&p, &cnt, fb(13.0));
-                let mut chip_w = 14.0 + if with_dot { 14.0 } else { 0.0 } + tw + 14.0;
-                if show_cnt {
-                    chip_w += 15.0 + 22.0 + cw + 0.0;
-                }
-                let chip = Rect::from_min_size(pos2(rect.left() + 14.0, cy - 15.0), vec2(chip_w, 30.0));
-                p.rect_filled(chip, 15.0, a(Color32::BLACK, 150));
-                p.rect_stroke(chip, 15.0, Stroke::new(1.0_f32, a(Color32::WHITE, 26)));
-                let mut x = chip.left() + 14.0;
-                if with_dot {
-                    p.circle_filled(pos2(x + 4.0, cy), 4.0, lcol);
-                    x += 14.0;
-                }
-                p.text(pos2(x, cy), Align2::LEFT_CENTER, &lab, fb(12.5), lcol);
-                x += tw + 14.0;
-                if show_cnt {
-                    p.line_segment([pos2(x, cy - 8.0), pos2(x, cy + 8.0)], Stroke::new(1.0_f32, a(Color32::WHITE, 45)));
-                    x += 15.0;
-                    draw_icon(&p, pos2(x + 8.0, cy), 17.0, Ic::Display, TEXT);
-                    x += 22.0;
-                    p.text(pos2(x, cy), Align2::LEFT_CENTER, &cnt, fb(13.0), TEXT);
-                }
-            }
-
-            // Menu "..." digambar paling akhir supaya berada di atas kartu lain.
-            if let Some((idx, dots)) = menu_draw {
-                let mut entries: Vec<(String, u8, usize)> = Vec::new();
-                if n > 1 {
-                    for m in 0..n.min(4) {
-                        entries.push((format!("Pakai di Monitor {}", m + 1), 0, m));
-                    }
-                    entries.push(("Pakai di semua monitor".to_string(), 1, 0));
-                } else {
-                    entries.push(("Pakai sebagai wallpaper".to_string(), 0, 0));
-                }
-                entries.push(("Hapus dari library".to_string(), 2, 0));
-                let (mw, eh) = (224.0, 36.0);
-                let mh = entries.len() as f32 * eh + 12.0;
-                let mr = Rect::from_min_size(pos2(dots.right() - mw, dots.bottom() + 4.0), vec2(mw, mh));
-                p.rect_filled(mr.expand(3.0), 17.0, a(Color32::BLACK, 90));
-                p.rect_filled(mr, 14.0, Color32::from_rgb(0x2C, 0x16, 0x20));
-                p.rect_stroke(mr, 14.0, Stroke::new(1.0_f32, a(BLUSH, 45)));
-                for (i, (label, kind, m)) in entries.iter().enumerate() {
-                    let er = Rect::from_min_size(mr.min + vec2(6.0, 6.0 + i as f32 * eh), vec2(mw - 12.0, eh));
-                    let resp = ui.interact(er, Id::new(("menu_item", i)), Sense::click());
-                    hand(ui, &resp);
-                    if resp.hovered() {
-                        p.rect_filled(er, 9.0, a(Color32::WHITE, 16));
-                    }
-                    let col = if *kind == 2 { Color32::from_rgb(0xFF, 0x8A, 0x80) } else { TEXT };
-                    p.text(pos2(er.left() + 12.0, er.center().y), Align2::LEFT_CENTER, label, f(13.0), col);
-                    if resp.clicked() {
-                        act = Some(match *kind {
-                            0 => Act::Assign(idx, Some(*m)),
-                            1 => Act::Assign(idx, None),
-                            _ => Act::Remove(idx),
-                        });
-                        menu = None;
-                    }
-                }
-                let pressed = ui.input(|i| i.pointer.any_pressed());
-                let ppos = ui.input(|i| i.pointer.interact_pos());
-                if pressed {
-                    if let Some(q) = ppos {
-                        if !mr.contains(q) && !dots.contains(q) {
-                            menu = None;
-                        }
-                    }
-                }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    menu = None;
-                }
-            }
-        });
-        self.menu = menu;
-
-        match act {
-            Some(Act::Assign(idx, m)) => self.assign(idx, m),
-            Some(Act::Remove(idx)) => {
-                self.menu = None;
-                let path = self.cfg.library.remove(idx).path;
-                self.thumbs.remove(&path);
-                self.info.remove(&path);
-                let _ = std::fs::remove_file(thumb_path(&path));
-                let mut was_active = false;
-                for slot in self.cfg.assigned.iter_mut() {
-                    if slot.as_deref() == Some(path.as_str()) {
-                        *slot = None;
-                        was_active = true;
-                    }
-                }
-                self.save();
-                if was_active {
-                    self.apply();
-                }
-            }
-            None => {}
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Halaman Pengaturan
-    // -----------------------------------------------------------------------
-
-    fn settings_page(&mut self, ui: &mut egui::Ui) {
-        self.page_header(ui, Ic::Gear, "Pengaturan", "Sesuaikan pengaturan aplikasi sesuai kebutuhanmu.", false);
-        ui.add_space(8.0);
-        let mut changed = false;
-        let mut engine_changed = false;
-        let mut autostart_err: Option<String> = None;
-        let mut vol_finished = false;
-        let cfg = &mut self.cfg;
-
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            engine_changed |= setting_row_choice(
-                ui,
-                Ic::Scale,
-                "Skala",
-                "Cara wallpaper mengisi layar.",
-                &[("fill", "Isi"), ("fit", "Ukur"), ("stretch", "Rangkap")],
-                &mut cfg.scale,
-            );
-            let (ch, fin) = setting_row_slider(ui, Ic::Volume, "Volume", "Suara hanya keluar dari monitor pertama.", &mut cfg.volume);
-            if ch {
-                changed = true;
-            }
-            if fin {
-                vol_finished = true;
-            }
-            engine_changed |= setting_row(ui, Ic::PauseBars, "Pause semua monitor", "Matikan untuk pause hanya monitor yang tertutup.", &mut cfg.pause_all);
-            engine_changed |= setting_row(ui, Ic::BatteryPlus, "Pause saat pakai baterai", "Untuk laptop.", &mut cfg.pause_battery);
-            engine_changed |= setting_row(ui, Ic::Chip, "Hemat RAM", "Tutup pemutar saat pause lama. Ada jeda sekitar 1 detik saat lanjut.", &mut cfg.free_on_pause);
-            let mut on = cfg.autostart;
-            if setting_row(ui, Ic::Grid, "Jalan saat Windows start", "Wallpaper langsung diputar tanpa membuka jendela ini.", &mut on) {
-                match set_autostart(on) {
-                    Ok(()) => {
-                        cfg.autostart = on;
-                        changed = true;
-                    }
-                    Err(e) => autostart_err = Some(format!("Gagal mengatur autostart: {e}")),
-                }
-            }
-            ui.add_space(24.0);
-        });
-
-        if let Some(e) = autostart_err {
-            self.say(e);
-        }
-        if engine_changed {
-            changed = true;
-            self.pending = true;
-        }
-        if vol_finished {
-            self.pending = true;
-        }
-        if changed || vol_finished {
-            self.save();
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Bar bawah (hanya muncul kalau ada perubahan belum diterapkan)
-    // -----------------------------------------------------------------------
-
-    fn pending_bar(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_width();
-        let bw = avail;
-        let (full, _) = ui.allocate_exact_size(vec2(avail, 52.0), Sense::hover());
-        let bar = Rect::from_min_size(full.min + vec2(0.0, 4.0), vec2(bw, 44.0));
-        let p = ui.painter().clone();
-        p.rect_filled(bar, 12.0, CARD_HI);
-        p.text(pos2(bar.left() + 16.0, bar.center().y), Align2::LEFT_CENTER, "Perubahan belum diterapkan.", f(13.5), TEXT);
-        let label = "Terapkan";
-        let b = btn_w(&p, label, false, 20.0);
-        let br = Rect::from_center_size(pos2(bar.right() - 8.0 - b / 2.0, bar.center().y), vec2(b, 32.0));
-        if gradient_button_at(ui, br, Id::new("apply_pending"), label, None).clicked() {
-            self.apply();
-        }
-    }
-}
-
-impl eframe::App for App {
-    // Jendela transparan: sudut membulat digambar sendiri di paint_window_bg.
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
-    }
-
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll(ctx);
-
-        // Seret-lepas file ke jendela = tambah ke library.
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        for p in dropped {
-            self.add_path(p);
-        }
-        self.drop_hover = ctx.input(|i| !i.raw.hovered_files.is_empty());
-
-        let full = ctx.screen_rect();
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        paint_window_bg(ctx, full, if maximized { 0.0 } else { WIN_RADIUS });
-
-        egui::TopBottomPanel::top("title")
-            .exact_height(TITLE_H)
-            .frame(egui::Frame::none())
-            .show_separator_line(false)
-            .show(ctx, |ui| self.title_bar(ui, ctx));
-
-        egui::SidePanel::left("nav")
-            .exact_width(SIDE_W)
-            .resizable(false)
-            .frame(egui::Frame::none().inner_margin(egui::Margin { left: 26.0, right: 22.0, top: 16.0, bottom: 30.0 }))
-            .show_separator_line(false)
-            .show(ctx, |ui| self.sidebar(ui));
-
-        if self.page == Page::Settings && self.pending {
-            egui::TopBottomPanel::bottom("bottom")
-                .exact_height(68.0)
-                .frame(egui::Frame::none().inner_margin(egui::Margin { left: 28.0, right: 28.0, top: 4.0, bottom: 20.0 }))
-                .show_separator_line(false)
-                .show(ctx, |ui| self.pending_bar(ui));
-        }
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().inner_margin(egui::Margin { left: 28.0, right: 28.0, top: 10.0, bottom: 0.0 }))
-            .show(ctx, |ui| match self.page {
-                Page::Library => self.library_page(ui),
-                Page::Settings => self.settings_page(ui),
-            });
-    }
-}
-
-fn main() -> eframe::Result<()> {
-    // Mode autostart: jalankan engine dengan konfigurasi terakhir lalu keluar (tanpa jendela).
-    if std::env::args().any(|a| a == "--autostart") {
-        let cfg = load_config();
-        let _ = start_engine(&cfg, list_monitors().len());
-        return Ok(());
-    }
-
-    // Satu jendela saja: kalau sudah ada, munculkan yang lama lalu keluar.
-    let _guard = unsafe { CreateMutexW(None, false, w!("Local\\FeatherpaperUiSingleton")) };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        unsafe {
-            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Featherpaper")) {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
-            }
-        }
-        return Ok(());
-    }
-
-    let (rgba, w, h) = decode_icon();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Featherpaper")
-            .with_decorations(false) // title bar digambar sendiri (lihat title_bar)
-            .with_transparent(true) // sudut membulat digambar sendiri (lihat paint_window_bg)
-            .with_inner_size([1120.0, 700.0])
-            .with_min_inner_size([800.0, 420.0])
-            .with_icon(egui::IconData { rgba, width: w as u32, height: h as u32 }),
-        ..Default::default()
     };
-    eframe::run_native("Featherpaper", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+
+    let _ = ctrlc::set_handler(|| QUIT.store(true, Ordering::SeqCst));
+
+    let mut walls: Vec<Wall> = Vec::new();
+    let monitors: Vec<RECT>;
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let job = make_job();
+        monitors = list_monitors();
+        if monitors.is_empty() {
+            fail("Tidak ada monitor terdeteksi.");
+            return;
+        }
+
+        let parent = find_wallpaper_parent();
+        let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap().into();
+
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wall_proc),
+            hInstance: hinst,
+            lpszClassName: w!("FeatherpaperWall"),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        // Jendela tersembunyi untuk ikon tray.
+        let tray_wc = WNDCLASSW {
+            lpfnWndProc: Some(tray_proc),
+            hInstance: hinst,
+            lpszClassName: w!("FeatherpaperTray"),
+            ..Default::default()
+        };
+        RegisterClassW(&tray_wc);
+        TASKBAR_MSG.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        let tray_nid = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("FeatherpaperTray"),
+            w!("FeatherpaperTray"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            HWND::default(),
+            HMENU::default(),
+            hinst,
+            None,
+        )
+        .ok()
+        .map(|h| tray_add(h, hinst));
+
+        // Koordinat anak WorkerW relatif terhadap pojok kiri-atas desktop virtual.
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+
+        let mut audio_given = false;
+        for (i, m) in monitors.iter().enumerate() {
+            let video = videos[i.min(videos.len() - 1)].clone();
+            if video == "-" {
+                println!("[Monitor {}] dikosongkan", i + 1);
+                continue;
+            }
+            let hwnd = match CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("FeatherpaperWall"),
+                w!("Featherpaper"),
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                m.left - vx,
+                m.top - vy,
+                m.right - m.left,
+                m.bottom - m.top,
+                parent,
+                HMENU::default(),
+                hinst,
+                None,
+            ) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("[Monitor {}] gagal membuat jendela: {e}", i + 1);
+                    continue;
+                }
+            };
+
+            let pipe = format!(r"\\.\pipe\featherpaper-{}", i);
+            let opts = PlayOpts { scale: scale.clone(), volume, audio: volume > 0 && !audio_given };
+            match spawn_mpv(&mpv, &video, hwnd, &pipe, &opts) {
+                Ok(child) => {
+                    if opts.audio {
+                        audio_given = true;
+                    }
+                    assign_job(job, &child);
+                    println!(
+                        "[Monitor {}] {}x{} -> mpv jalan (pid {})",
+                        i + 1,
+                        m.right - m.left,
+                        m.bottom - m.top,
+                        child.id()
+                    );
+                    walls.push(Wall { index: i, hwnd, video, child: Some(child), pipe, paused: false, paused_since: None, opts });
+                }
+                Err(e) => {
+                    eprintln!("[Monitor {}] gagal menjalankan mpv ({}): {e}", i + 1, mpv.display());
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+
+        if walls.is_empty() {
+            fail("Tidak ada wallpaper yang berjalan. Pastikan mpv.exe ada dan path video benar.");
+            return;
+        }
+
+        // Hook event: ganti jendela aktif, minimize, pindah/ubah ukuran, tampil/sembunyi, cloak.
+        let ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        for (lo, hi) in ranges {
+            let _ = SetWinEventHook(
+                lo,
+                hi,
+                HMODULE::default(),
+                Some(on_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+        }
+
+        println!("Featherpaper jalan. Tekan Ctrl+C untuk keluar.");
+        println!(
+            "Mode pause: {}{}",
+            if pause_all { "semua monitor" } else { "per monitor" },
+            if free_on_pause { ", tutup mpv saat pause lama (--free-on-pause)" } else { "" }
+        );
+        println!("Skala: {scale}, suara: {}, pause saat baterai: {}", if volume > 0 { format!("{volume}%") } else { "mati".into() }, if pause_battery { "ya" } else { "tidak" });
+
+        let mut last = Instant::now() - Duration::from_secs(10);
+        let mut changed_count = 0u32;
+        let mut restart = false;
+
+        'main: loop {
+            // Tidur sampai ada pesan/event, maksimal 2 detik (atau 100 ms kalau ada perubahan tertunda).
+            let timeout = if DIRTY.load(Ordering::Relaxed) { 100 } else { 2000 };
+            MsgWaitForMultipleObjects(None, BOOL(0), timeout, QS_ALLINPUT);
+
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'main;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if QUIT.load(Ordering::SeqCst) {
+                break;
+            }
+
+            let due = (DIRTY.load(Ordering::Relaxed) && last.elapsed() > Duration::from_millis(100))
+                || last.elapsed() > Duration::from_secs(2);
+            if !due {
+                continue;
+            }
+            DIRTY.store(false, Ordering::Relaxed);
+            last = Instant::now();
+
+            // Baca ulang ukuran monitor tiap siklus: game exclusive fullscreen yang mengganti
+            // resolusi tetap terdeteksi, dan colok/cabut monitor memicu mulai ulang.
+            let fresh = list_monitors();
+            let same_count = fresh.len() == monitors.len();
+            let same = same_count
+                && fresh.iter().zip(monitors.iter()).all(|(a, b)| {
+                    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+                });
+            let covered = if same_count { scan_covered(&fresh) } else { scan_covered(&monitors) };
+            let any_covered = covered.iter().any(|c| c.is_some());
+
+            // Susunan berubah dan tidak sedang tertutup (bukan game): mulai ulang setelah 2 siklus.
+            if !same && !any_covered {
+                changed_count += 1;
+            } else {
+                changed_count = 0;
+            }
+            if changed_count >= 2 {
+                println!("Susunan monitor berubah, memulai ulang...");
+                restart = true;
+                break 'main;
+            }
+            let manual = MANUAL_PAUSE.load(Ordering::Relaxed);
+            let battery = pause_battery && on_battery();
+
+            for wall in walls.iter_mut() {
+                let want_pause = manual
+                    || battery
+                    || if pause_all {
+                        any_covered
+                    } else {
+                        covered.get(wall.index).map_or(false, |c| c.is_some())
+                    };
+
+                // Proses mpv sedang ditutup: jalankan lagi begitu tidak ada lagi yang menutupi.
+                if wall.child.is_none() {
+                    if !want_pause {
+                        match spawn_mpv(&mpv, &wall.video, wall.hwnd, &wall.pipe, &wall.opts) {
+                            Ok(child) => {
+                                assign_job(job, &child);
+                                wall.child = Some(child);
+                                wall.paused = false;
+                                wall.paused_since = None;
+                                println!("[Monitor {}] RESUME (mpv dijalankan ulang)", wall.index + 1);
+                            }
+                            Err(e) => eprintln!(
+                                "[Monitor {}] gagal menjalankan ulang mpv: {e}",
+                                wall.index + 1
+                            ),
+                        }
+                    }
+                    continue;
+                }
+
+                let before = wall.paused;
+                if wall.set_paused(want_pause) && before != wall.paused {
+                    if wall.paused {
+                        // Judul jendela penutup untuk monitor yang benar.
+                        let by_ref: Option<&String> = if pause_all {
+                            covered.iter().flatten().next()
+                        } else {
+                            covered.get(wall.index).and_then(|c| c.as_ref())
+                        };
+                        let by = by_ref.cloned().unwrap_or_else(|| (if battery { "daya baterai" } else { "pause manual" }).to_string());
+                        println!("[Monitor {}] PAUSE  (ditutup: {})", wall.index + 1, by);
+                    } else {
+                        println!("[Monitor {}] RESUME", wall.index + 1);
+                    }
+                }
+
+                // Hitung lama pause; tutup mpv kalau sudah lama (hanya dengan --free-on-pause).
+                if wall.paused {
+                    let since = *wall.paused_since.get_or_insert_with(Instant::now);
+                    if free_on_pause && since.elapsed() >= FREE_AFTER {
+                        if let Some(mut c) = wall.child.take() {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                        }
+                        println!("[Monitor {}] mpv ditutup (RAM dibebaskan)", wall.index + 1);
+                    }
+                } else {
+                    wall.paused_since = None;
+                }
+            }
+        }
+
+        // Bersihkan.
+        println!("Keluar...");
+        for wall in walls.iter_mut() {
+            if let Some(c) = wall.child.as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            let _ = DestroyWindow(wall.hwnd);
+        }
+        if let Some(nid) = tray_nid.as_ref() {
+            let _ = Shell_NotifyIconW(NIM_DELETE, nid);
+        }
+        if restart {
+            restart_self();
+        }
+    }
 }
