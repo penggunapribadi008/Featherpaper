@@ -803,7 +803,7 @@ fn btn_w(p: &egui::Painter, label: &str, icon: bool, pad: f32) -> f32 {
     pad * 2.0 + if icon { 26.0 } else { 0.0 } + text_w(p, label, fb(13.5))
 }
 
-/// Tombol utama: coral rata bergaya "ditekan" (turun 1px, tepi atas gelap), teks tinta.
+/// Tombol utama: coral rata, teks tinta.
 fn gradient_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<Ic>) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click());
     hand(ui, &resp);
@@ -811,19 +811,14 @@ fn gradient_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: 
     let rad = rect.height() / 2.0;
     let down = resp.is_pointer_button_down_on();
     let fill = if down {
-        Color32::from_rgb(0xC2, 0x35, 0x50)
-    } else if resp.hovered() {
-        lerp_c(CORAL_P, CORAL, 0.6)
-    } else {
         CORAL_P
+    } else if resp.hovered() {
+        CORAL_H
+    } else {
+        CORAL
     };
-    let r = rect.translate(vec2(0.0, if down { 2.0 } else { 1.0 }));
+    let r = rect;
     p.rect_filled(r, rad, fill);
-    p.rect_stroke(r, rad, Stroke::new(1.0_f32, a(TEXT, 70)));
-    p.line_segment(
-        [pos2(r.left() + rad, r.top() + 2.0), pos2(r.right() - rad, r.top() + 2.0)],
-        Stroke::new(2.0_f32, a(TEXT, 55)),
-    );
     let g = p.layout_no_wrap(label.to_string(), fb(13.5), ON_ACCENT);
     let iw = if icon.is_some() { 26.0 } else { 0.0 };
     let mut x = r.center().x - (iw + g.size().x) / 2.0;
@@ -836,7 +831,7 @@ fn gradient_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: 
     resp
 }
 
-/// Tombol sekunder: tepi tinta 2px, isi tinta tipis (juga bergaya "ditekan").
+/// Tombol sekunder: tepi tinta 2px, isi transparan.
 fn ghost_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<Ic>) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click());
     hand(ui, &resp);
@@ -844,13 +839,13 @@ fn ghost_button_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
     let rad = rect.height() / 2.0;
     let down = resp.is_pointer_button_down_on();
     let bg = if down {
-        a(TEXT, 64)
+        a(TEXT, 40)
     } else if resp.hovered() {
-        a(TEXT, 50)
+        a(TEXT, 22)
     } else {
-        a(TEXT, 36)
+        a(TEXT, 0)
     };
-    let r = rect.translate(vec2(0.0, if down { 2.0 } else { 1.0 }));
+    let r = rect;
     p.rect_filled(r, rad, bg);
     p.rect_stroke(r, rad, Stroke::new(2.0_f32, TEXT));
     let g = p.layout_no_wrap(label.to_string(), fb(13.5), TEXT);
@@ -2060,26 +2055,8 @@ impl App {
                     p.text(chip.center(), Align2::CENTER_CENTER, lab, fb(12.5), Color32::WHITE);
                 }
 
-                // Tombol putar/preview bulat putih di kanan bawah gambar.
-                let bd = 32.0;
-                let pl = Rect::from_center_size(pos2(img.right() - 12.0 - bd / 2.0, img.bottom() - 12.0 - bd / 2.0), Vec2::splat(bd));
-                let resp = ui.interact(pl, Id::new(("play", idx)), Sense::click());
-                hand(ui, &resp);
-                let resp = resp.on_hover_text(if previewing { "Hentikan preview" } else { "Lihat preview" });
-                let pc = pl.center();
-                p.circle_filled(pc + vec2(0.0, 1.5), bd / 2.0 + 0.5, a(TEXT, 60));
-                p.circle_filled(pc, bd / 2.0, if previewing { TEXT } else if resp.hovered() { CARD_HI } else { Color32::WHITE });
-                if previewing {
-                    draw_icon(&p, pc, 14.0, Ic::PauseBars, BG);
-                } else {
-                    draw_icon(&p, pc + vec2(1.0, 0.0), 14.0, Ic::PlayOutline, TEXT);
-                }
-                focus_ring(&p, &resp, bd / 2.0);
-                if resp.clicked() && can_use {
-                    act = Some(Act::Preview(idx));
-                }
-
                 // Tombol hapus merah di kiri bawah gambar: muncul saat hover atau fokus.
+                let bd = 32.0;
                 let tr = Rect::from_center_size(pos2(img.left() + 12.0 + bd / 2.0, img.bottom() - 12.0 - bd / 2.0), Vec2::splat(bd));
                 let resp = ui.interact(tr, Id::new(("remove", idx)), Sense::click());
                 hand(ui, &resp);
@@ -2104,7 +2081,9 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(" ");
                 let bh = 34.0;
-                let bw = if active { 14.0 + 20.0 + 6.0 + text_w(&p, &digits, fb(13.0)) + 14.0 } else { 40.0 };
+                let gw = if active { (text_w(&p, &digits, fb(12.5)) + 12.0).max(22.0) } else { 18.0 };
+                let gh = if active { 17.0 } else { 12.0 };
+                let bw = if active { gw + 26.0 } else { 40.0 };
                 let mb = Rect::from_center_size(pos2(rect.right() - pad - 2.0 - bw / 2.0, img.bottom() + info_h / 2.0), vec2(bw, bh));
                 let mresp = ui.interact(mb, Id::new(("monbtn", idx)), Sense::click());
                 hand(ui, &mresp);
@@ -2126,10 +2105,10 @@ impl App {
                     p.rect_stroke(mb, 10.0, Stroke::new(2.0_f32, TEXT));
                 }
                 if active {
-                    mon_glyph(&p, pos2(mb.left() + 14.0 + 10.0, mb.center().y), 18.0, 12.0, ON_ACCENT, None);
-                    p.text(pos2(mb.left() + 14.0 + 20.0 + 6.0, mb.center().y), Align2::LEFT_CENTER, &digits, fb(13.0), ON_ACCENT);
+                    mon_glyph(&p, mb.center(), gw, gh, ON_ACCENT, None);
+                    p.text(mb.center() + vec2(0.0, -1.5), Align2::CENTER_CENTER, &digits, fb(12.5), ON_ACCENT);
                 } else {
-                    mon_glyph(&p, mb.center(), 18.0, 12.0, TEXT, None);
+                    mon_glyph(&p, mb.center(), gw, gh, TEXT, None);
                 }
                 focus_ring(&p, &mresp, 10.0);
                 if mresp.clicked() && can_use {
