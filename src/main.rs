@@ -269,6 +269,15 @@ impl Wall {
         if self.paused == pause {
             return true;
         }
+        if is_html(&self.video) {
+            // Wallpaper HTML: sembunyikan jendela wall. Widget host melihat induknya tersembunyi lalu
+            // mematikan render (CPU/GPU turun); saat ditampilkan lagi ia lanjut.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if pause { SW_HIDE } else { SW_SHOW });
+            }
+            self.paused = pause;
+            return true;
+        }
         let cmd = format!(
             "{{\"command\":[\"set_property\",\"pause\",{}]}}\n",
             if pause { "true" } else { "false" }
@@ -283,7 +292,36 @@ impl Wall {
     }
 }
 
+/// Wallpaper HTML (file .html/.htm) dimainkan oleh featherpaper-widget.exe, bukan mpv.
+fn is_html(path: &str) -> bool {
+    let p = path.to_lowercase();
+    p.ends_with(".html") || p.ends_with(".htm")
+}
+
+/// Jalankan featherpaper-widget.exe dalam mode wallpaper: WebView2 jadi jendela anak dari jendela wall.
+fn spawn_html(html: &str, hwnd: HWND) -> std::io::Result<Child> {
+    let exe = std::env::current_exe()?.with_file_name("featherpaper-widget.exe");
+    if !exe.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "featherpaper-widget.exe tidak ditemukan (build widget belum ikut terpasang)",
+        ));
+    }
+    Command::new(exe)
+        .arg("wallpaper")
+        .arg(html)
+        .arg((hwnd.0 as isize).to_string())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
 fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str, opts: &PlayOpts) -> std::io::Result<Child> {
+    if is_html(video) {
+        return spawn_html(video, hwnd);
+    }
     let mut cmd = Command::new(mpv);
     cmd.arg(format!("--wid={}", hwnd.0 as isize))
         .arg(format!("--input-ipc-server={}", pipe))
@@ -777,6 +815,9 @@ fn main() {
                         match spawn_mpv(&mpv, &wall.video, wall.hwnd, &wall.pipe, &wall.opts) {
                             Ok(child) => {
                                 assign_job(job, &child);
+                                if is_html(&wall.video) {
+                                    let _ = ShowWindow(wall.hwnd, SW_SHOW);
+                                }
                                 wall.child = Some(child);
                                 wall.paused = false;
                                 wall.paused_since = None;

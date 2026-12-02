@@ -136,3 +136,12 @@ Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan
 - UI: Pengaturan > Widget (config `widget_todo`, `widget_notes`). `--autostart` ikut menjalankan widget yang aktif.
 - Catatan desain: widget memakai jendela biasa (bukan HWND_BOTTOM) karena HWND_BOTTOM menaruhnya di belakang Progman (hilang di balik desktop). Tidak ada resize, ukuran tetap.
 - Perlu WebView2 Runtime (sudah ada di Windows 10/11 terbaru).
+
+### Wallpaper HTML (v0.3.0, belum diuji)
+- Library menerima `.html/.htm`. Item menunjuk file asli (tidak disalin ke library, karena halaman memuat file lain di foldernya); tanpa thumbnail/preview, kartu pakai placeholder dengan nama.
+- Engine (`is_html` di src/main.rs): item html tidak dijalankan lewat mpv, tapi `featherpaper-widget.exe wallpaper <file> <hwnd wall>`. Widget host membuat jendela anak (WS_CHILD) di jendela wall milik engine, persis pola mpv `--wid`, lalu WebView2 mengisinya.
+- Pause: engine menyembunyikan jendela wall (SW_HIDE); host mengecek `IsWindowVisible(induk)` tiap 500 ms lalu `SetIsVisible(false)` (render dan timer halaman dibatasi Chromium). `--free-on-pause` tetap bekerja (proses host ditutup lalu dijalankan lagi).
+- Host menutup diri kalau jendela wall induk hilang (engine mati). Proses host ikut Job Object engine.
+- Halaman dipetakan ke `https://featherpaper.wallpaper/<file>` (virtual host ke folder HTML) supaya fetch/modul ES jalan; kalau pemetaan gagal dipakai `file://`.
+- Belum ada: input mouse ke halaman (wallpaper di belakang ikon desktop tidak menerima klik), thumbnail kartu dari screenshot halaman, pilih folder (saat ini pilih file index.html).
+- Contoh uji: `samples/wallpaper-contoh/index.html`.

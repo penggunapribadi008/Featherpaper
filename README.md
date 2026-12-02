@@ -24,6 +24,7 @@ Halaman **Pengaturan** (perubahan engine berlaku setelah klik *Terapkan*):
 - Pause semua monitor saat ada fullscreen (default: hanya monitor yang tertutup).
 - Pause saat laptop memakai baterai.
 - Pause saat layar mati (monitor tidur).
+- Wallpaper web: pilih file `.html` (atau `index.html`) di Library seperti memilih video. Dimainkan lewat WebView2, ikut pause saat tertutup jendela lain. Folder HTML dibaca langsung dari lokasi aslinya (tidak disalin).
 - Batas FPS: Asli / 60 / 30 / 15 (menghemat GPU).
 - Hemat RAM: tutup pemutar saat pause lama.
 - Jalan otomatis saat Windows start.

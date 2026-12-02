@@ -1,8 +1,11 @@
 // Featherpaper widget host 0.3.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
-// Pemakaian: featherpaper-widget.exe <nama>      (nama: todo | notes)
-// Biasanya dijalankan oleh featherpaper-ui.exe (Pengaturan > Widget).
+// Pemakaian:
+//   featherpaper-widget.exe <nama>                      widget desktop (nama: todo | notes)
+//   featherpaper-widget.exe wallpaper <file.html> <hwnd>  wallpaper HTML: jendela anak dari jendela wall milik
+//                                                        engine (hwnd), dijalankan oleh featherpaper.exe.
+// Widget biasanya dijalankan oleh featherpaper-ui.exe (Pengaturan > Widget).
 //
 // - Geser jendela: halaman mengirim pesan "drag" (lihat header di file HTML).
 // - Tutup: halaman mengirim pesan "close".
@@ -17,6 +20,7 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -24,7 +28,7 @@ use webview2_com::{
     take_pwstr, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler,
 };
-use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -35,6 +39,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static NAME: OnceLock<String> = OnceLock::new();
+/// Mode wallpaper: HWND jendela wall milik engine (0 = mode widget biasa).
+static PARENT: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
     static CTRL: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
@@ -85,12 +91,40 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             });
             LRESULT(0)
         }
+        // Mode wallpaper: ikuti jendela wall milik engine (tutup kalau engine sudah hilang, samakan ukuran,
+        // dan matikan render saat wall disembunyikan engine karena tertutup jendela lain).
+        WM_TIMER => {
+            let p = PARENT.load(Ordering::Relaxed);
+            if p != 0 {
+                let parent = HWND(p as *mut core::ffi::c_void);
+                if !IsWindow(parent).as_bool() {
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+                let mut pr = RECT::default();
+                let mut mr = RECT::default();
+                if GetClientRect(parent, &mut pr).is_ok() && GetClientRect(hwnd, &mut mr).is_ok() {
+                    if pr.right != mr.right || pr.bottom != mr.bottom {
+                        let _ = MoveWindow(hwnd, 0, 0, pr.right, pr.bottom, true);
+                    }
+                }
+                let visible = IsWindowVisible(parent).as_bool();
+                CTRL.with(|c| {
+                    if let Some(ctrl) = c.borrow().as_ref() {
+                        let _ = ctrl.SetIsVisible(visible);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => {
             save_pos(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {
-            save_pos(hwnd);
+            if PARENT.load(Ordering::Relaxed) == 0 {
+                save_pos(hwnd);
+            }
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -110,13 +144,20 @@ fn defaults(name: &str) -> (i32, i32, i32, i32) {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::args().nth(1).unwrap_or_else(|| "todo".into());
     let _ = NAME.set(name.clone());
+    let wallpaper_mode = name == "wallpaper";
 
     let exe_dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let html = exe_dir.join("widgets").join(format!("{name}.html"));
+    let (html, parent_raw): (PathBuf, isize) = if wallpaper_mode {
+        let h = PathBuf::from(std::env::args().nth(2).ok_or("argumen wallpaper: <file.html> <hwnd>")?);
+        let p: isize = std::env::args().nth(3).ok_or("hwnd induk tidak diberikan")?.parse()?;
+        (h, p)
+    } else {
+        (exe_dir.join("widgets").join(format!("{name}.html")), 0)
+    };
     if !html.exists() {
-        return Err(format!("file widget tidak ditemukan: {}", html.display()).into());
+        return Err(format!("file HTML tidak ditemukan: {}", html.display()).into());
     }
-    let url = format!(
+    let file_url = format!(
         "file:///{}",
         html.to_string_lossy().replace('\\', "/").replace(' ', "%20")
     );
@@ -125,12 +166,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
 
-        // Satu widget per nama.
-        let mutex_name = HSTRING::from(format!("Local\\FeatherpaperWidget-{name}"));
-        let _guard = CreateMutexW(None, false, &mutex_name);
-        if windows::Win32::Foundation::GetLastError() == ERROR_ALREADY_EXISTS {
-            return Ok(());
-        }
+        // Satu widget per nama (wallpaper: satu proses per monitor, tanpa pembatas).
+        let _guard = if wallpaper_mode {
+            None
+        } else {
+            let mutex_name = HSTRING::from(format!("Local\\FeatherpaperWidget-{name}"));
+            let g = CreateMutexW(None, false, &mutex_name);
+            if windows::Win32::Foundation::GetLastError() == ERROR_ALREADY_EXISTS {
+                return Ok(());
+            }
+            Some(g)
+        };
 
         let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null())?.into();
         let wc = WNDCLASSW {
@@ -142,6 +188,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         RegisterClassW(&wc);
 
+        let hwnd = if wallpaper_mode {
+            // Jendela anak dari jendela wall milik engine (lintas proses, sama seperti mpv --wid).
+            let parent = HWND(parent_raw as *mut core::ffi::c_void);
+            let mut pr = RECT::default();
+            GetClientRect(parent, &mut pr)?;
+            PARENT.store(parent_raw, Ordering::Relaxed);
+            let h = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("FeatherpaperWidget"),
+                w!("FeatherpaperWallpaperHtml"),
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                0,
+                0,
+                pr.right,
+                pr.bottom,
+                parent,
+                HMENU::default(),
+                hinst,
+                None,
+            )?;
+            SetTimer(h, 1, 500, None);
+            h
+        } else {
         // Ukuran mengikuti skala layar; posisi awal di kanan atas, posisi tersimpan dipakai kalau ada.
         let scale = GetDpiForSystem() as f32 / 96.0;
         let (bw, bh, off_x, off_y) = defaults(&name);
@@ -182,6 +251,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &pref as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+            hwnd
+        };
 
         // --- WebView2 ---
         let data_dir = data_root().join("webview-data");
@@ -240,6 +311,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         GetClientRect(hwnd, &mut r)?;
         controller.SetBounds(r)?;
         controller.SetIsVisible(true)?;
+        if wallpaper_mode {
+            // Latar hitam sebelum halaman selesai dimuat (supaya tidak berkedip putih).
+            if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
+                let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 });
+            }
+        }
 
         // Pesan dari halaman: "drag" (geser jendela) dan "close" (tutup widget).
         let mut token = EventRegistrationToken::default();
@@ -265,6 +342,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &mut token,
         )?;
 
+        let mut url = file_url;
+        if wallpaper_mode {
+            // Peta folder HTML ke alamat virtual https supaya fetch(), modul ES, dan file lokal lain bisa dimuat
+            // (di file:// semuanya diblokir). Kalau pemetaan gagal, pakai file:// biasa.
+            if let (Some(dir), Some(file)) = (html.parent(), html.file_name()) {
+                let mapped = webview
+                    .cast::<ICoreWebView2_3>()
+                    .and_then(|wv3| {
+                        wv3.SetVirtualHostNameToFolderMapping(
+                            &HSTRING::from("featherpaper.wallpaper"),
+                            &HSTRING::from(dir.to_string_lossy().as_ref()),
+                            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                        )
+                    })
+                    .is_ok();
+                if mapped {
+                    url = format!(
+                        "https://featherpaper.wallpaper/{}",
+                        file.to_string_lossy().replace(' ', "%20")
+                    );
+                }
+            }
+        }
         webview.Navigate(&HSTRING::from(url))?;
         CTRL.with(|c| *c.borrow_mut() = Some(controller));
 

@@ -316,6 +316,9 @@ fn thumb_path(item_path: &str) -> PathBuf {
 
 /// Ambil satu frame dengan mpv, kecilkan ke 320x180, simpan sebagai PNG.
 fn make_thumb(item_path: &str) {
+    if is_html(item_path) {
+        return; // tidak ada frame yang bisa diambil mpv dari halaman web
+    }
     let out = thumb_path(item_path);
     if out.exists() {
         return;
@@ -385,6 +388,9 @@ fn import_file(orig: &str) -> Result<String, String> {
 
 /// Ambil beberapa detik pertama sebagai deretan frame kecil (untuk preview di kartu).
 fn make_preview(item_path: &str) -> Vec<egui::ColorImage> {
+    if is_html(item_path) {
+        return Vec::new();
+    }
     let tmp = thumbs_dir().join(format!("pv_{:016x}", path_hash(item_path)));
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::create_dir_all(&tmp);
@@ -489,7 +495,13 @@ fn file_info(path: &str) -> String {
     }
 }
 
-/// 0 = video, 1 = GIF, 2 = gambar.
+/// Wallpaper web (.html/.htm): tidak disalin ke library karena halaman memuat file lain di folder aslinya.
+fn is_html(path: &str) -> bool {
+    let p = path.to_lowercase();
+    p.ends_with(".html") || p.ends_with(".htm")
+}
+
+/// 0 = video, 1 = GIF, 2 = gambar, 3 = web (HTML).
 fn kind_of(path: &str) -> u8 {
     let ext = Path::new(path)
         .extension()
@@ -498,6 +510,7 @@ fn kind_of(path: &str) -> u8 {
     match ext.as_str() {
         "gif" => 1,
         "jpg" | "jpeg" | "png" | "bmp" | "webp" => 2,
+        "html" | "htm" => 3,
         _ => 0,
     }
 }
@@ -1515,6 +1528,11 @@ impl App {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| p.clone());
         self.cfg.library.push(Item { path: p.clone(), name, fav: false });
+        if is_html(&p) {
+            // Tetap menunjuk file asli (folder berisi aset halaman); tanpa salinan dan tanpa thumbnail.
+            self.save();
+            return;
+        }
         self.importing.insert(p.clone());
         self.save();
         spawn_thumbs(vec![p.clone()], self.ctx.clone());
@@ -1552,7 +1570,7 @@ impl App {
             .cfg
             .library
             .iter()
-            .filter(|i| !in_library(&i.path) && Path::new(&i.path).exists())
+            .filter(|i| !in_library(&i.path) && !is_html(&i.path) && Path::new(&i.path).exists())
             .map(|i| i.path.clone())
             .collect();
         for p in todo {
@@ -1585,8 +1603,8 @@ impl App {
     fn pick_files(&mut self) {
         if let Some(files) = rfd::FileDialog::new()
             .add_filter(
-                "Video, GIF, gambar",
-                &["mp4", "webm", "mkv", "mov", "avi", "gif", "jpg", "jpeg", "png", "bmp", "webp"],
+                "Video, GIF, gambar, web (HTML)",
+                &["mp4", "webm", "mkv", "mov", "avi", "gif", "jpg", "jpeg", "png", "bmp", "webp", "html", "htm"],
             )
             .pick_files()
         {
@@ -2059,6 +2077,7 @@ impl App {
                 let kind = match kind_of(&item.path) {
                     1 => "GIF",
                     2 => "Gambar",
+                    3 => "Web",
                     _ => "Video",
                 };
 

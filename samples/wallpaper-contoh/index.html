@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Contoh wallpaper HTML</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#0b0f1a; }
+  canvas { display:block; width:100%; height:100%; }
+  #clock { position:fixed; left:6vw; bottom:8vh; color:#fff; font:300 7vw "Segoe UI",sans-serif; letter-spacing:.02em; text-shadow:0 4px 30px rgba(0,0,0,.45); }
+  #date { position:fixed; left:6.3vw; bottom:5vh; color:#cfd6ee; font:400 1.4vw "Segoe UI",sans-serif; opacity:.85; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="clock"></div><div id="date"></div>
+<script>
+  const c = document.getElementById("c"), g = c.getContext("2d");
+  function fit(){ c.width = innerWidth; c.height = innerHeight; }
+  addEventListener("resize", fit); fit();
+  const blobs = Array.from({length:6}, (_, i) => ({ x:Math.random(), y:Math.random(), r:.25+Math.random()*.25, s:.00005+Math.random()*.00008, a:Math.random()*6.28, h:(i*55+200)%360 }));
+  function frame(t){
+    g.fillStyle = "#0b0f1a"; g.fillRect(0,0,c.width,c.height);
+    g.globalCompositeOperation = "lighter";
+    for (const b of blobs){
+      const x = (b.x + Math.cos(t*b.s + b.a)*.18) * c.width, y = (b.y + Math.sin(t*b.s*1.3 + b.a)*.18) * c.height, r = b.r * Math.max(c.width, c.height);
+      const gr = g.createRadialGradient(x,y,0,x,y,r);
+      gr.addColorStop(0, `hsla(${b.h},80%,55%,.35)`); gr.addColorStop(1, `hsla(${b.h},80%,55%,0)`);
+      g.fillStyle = gr; g.fillRect(0,0,c.width,c.height);
+    }
+    g.globalCompositeOperation = "source-over";
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  function tick(){
+    const d = new Date();
+    document.getElementById("clock").textContent = d.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
+    document.getElementById("date").textContent = d.toLocaleDateString("id-ID",{weekday:"long",day:"numeric",month:"long",year:"numeric"});
+  }
+  tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>
