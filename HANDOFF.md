@@ -128,3 +128,11 @@ Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan
 - Catatan: daftar "Masalah dan keterbatasan" di atas sebagian sudah usang. Sudah ada di kode: tray, Job Object, hemat RAM (`--free-on-pause`), baca ulang monitor + restart saat susunan berubah, console menunggu Enter saat error.
 - Baru: `--fps N` (engine memakai `--vf=fps=N` di mpv; bisa mematikan hwdec penuh, ukur dulu) dan `--pause-screen-off` (notifikasi `GUID_CONSOLE_DISPLAY_STATE` lewat jendela tray). UI: baris "Batas FPS" dan "Pause saat layar mati" di Pengaturan, config `fps` dan `pause_screen_off`.
 - Masih belum ada: telemetri CPU/RAM di UI, hotkey global, menu tray gaya Stitch, indikator progres penyalinan file, tab Interactive/shader, pause saat sesi terkunci.
+
+### Widget desktop (v0.3.0, belum diuji)
+- Program terpisah `featherpaper-widget.exe` (src/widget/main.rs): jendela tanpa bingkai + WebView2 (crate `webview2-com` 0.33, cocok dengan windows 0.58). Dipakai bersama `widgets/todo.html` dan `widgets/notes.html`.
+- Dibuild opsional lewat fitur Cargo `widgets` (workflow: langkah "Build widget (opsional)" dengan continue-on-error), supaya error WebView2 tidak menggagalkan rilis wallpaper/UI.
+- Data (localStorage) dan posisi di `%APPDATA%\Featherpaper\widgets\`. Error dicatat di `error.log` di folder itu.
+- UI: Pengaturan > Widget (config `widget_todo`, `widget_notes`). `--autostart` ikut menjalankan widget yang aktif.
+- Catatan desain: widget memakai jendela biasa (bukan HWND_BOTTOM) karena HWND_BOTTOM menaruhnya di belakang Progman (hilang di balik desktop). Tidak ada resize, ukuran tetap.
+- Perlu WebView2 Runtime (sudah ada di Windows 10/11 terbaru).

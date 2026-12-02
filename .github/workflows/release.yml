@@ -36,6 +36,11 @@ jobs:
       - name: Build (release)
         run: cargo build --release
 
+      # Widget (WebView2) dibuild terpisah dan opsional: kalau gagal, wallpaper dan UI tetap dirilis.
+      - name: Build widget (opsional)
+        continue-on-error: true
+        run: cargo build --release --features widgets --bin featherpaper-widget
+
       - name: Download mpv (build Windows x64 terbaru)
         shell: bash
         env:
@@ -51,6 +56,13 @@ jobs:
           mkdir -p stage
           cp target/release/featherpaper.exe stage/
           cp target/release/featherpaper-ui.exe stage/
+          if [ -f target/release/featherpaper-widget.exe ]; then
+            cp target/release/featherpaper-widget.exe stage/
+            mkdir -p stage/widgets
+            cp widgets/*.html stage/widgets/
+          else
+            echo "::warning::featherpaper-widget.exe tidak terbuat, widget dilewati"
+          fi
           cp mpv-dl/out/mpv.exe stage/
           cp mpv-dl/out/*.dll stage/ 2>/dev/null || true
           cp README.md stage/

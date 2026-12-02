@@ -50,6 +50,7 @@ Filename: "{app}\featherpaper-ui.exe"; Description: "Buka Featherpaper"; Flags: 
 ; Hentikan engine (mpv ikut berhenti lewat Job Object) sebelum file dihapus.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM featherpaper.exe"; Flags: runhidden; RunOnceId: "StopEngine"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM featherpaper-ui.exe"; Flags: runhidden; RunOnceId: "StopUi"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM featherpaper-widget.exe"; Flags: runhidden; RunOnceId: "StopWidget"
 
 [Code]
 // Sebelum instal/upgrade: hentikan engine yang masih jalan supaya file bisa ditimpa.
@@ -58,5 +59,6 @@ var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM featherpaper.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM featherpaper-widget.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := True;
 end;

@@ -81,6 +81,9 @@ struct Config {
     autostart: bool,
     /// Pause saat laptop memakai baterai.
     pause_battery: bool,
+    /// Widget desktop yang diaktifkan.
+    widget_todo: bool,
+    widget_notes: bool,
     /// Pause saat layar mati / monitor sleep.
     pause_screen_off: bool,
     /// Batas FPS: 0 = asli (tanpa batas), selain itu 15/24/30/60.
@@ -177,6 +180,49 @@ fn stop_engine() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+fn widget_exe() -> PathBuf {
+    exe_dir().join("featherpaper-widget.exe")
+}
+
+/// Jalankan satu widget desktop ("todo" atau "notes"). Satu nama = satu jendela (dijaga oleh widget-nya).
+fn start_widget(name: &str) -> Result<(), String> {
+    let exe = widget_exe();
+    if !exe.exists() {
+        return Err("featherpaper-widget.exe tidak ditemukan. Build widget belum ikut terpasang.".into());
+    }
+    Command::new(exe)
+        .arg(name)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Gagal menjalankan widget: {e}"))
+}
+
+/// Tutup widget: minta berhenti dengan rapi dulu, paksa kalau tidak mau. Jalan di thread terpisah.
+fn stop_widget(name: &'static str) {
+    std::thread::spawn(move || {
+        let filter = format!("WINDOWTITLE eq FeatherpaperWidget-{name}");
+        let run = |force: bool| {
+            let mut c = Command::new("taskkill");
+            if force {
+                c.arg("/F");
+            }
+            let _ = c
+                .args(["/FI", filter.as_str()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        };
+        run(false);
+        std::thread::sleep(Duration::from_millis(1500));
+        run(true);
+    });
 }
 
 fn engine_running() -> bool {
@@ -2291,6 +2337,7 @@ impl App {
         let mut changed = false;
         let mut engine_changed = false;
         let mut autostart_err: Option<String> = None;
+        let mut widget_toggle: Option<(&'static str, bool)> = None;
         let mut vol_finished = false;
         let cfg = &mut self.cfg;
 
@@ -2347,9 +2394,34 @@ impl App {
                     }
                 }
             });
+            group(ui, "Widget", |ui| {
+                let mut todo = cfg.widget_todo;
+                if setting_row(ui, "To-do", "Daftar tugas di desktop. Geser lewat bagian atasnya.", &mut todo, true) {
+                    widget_toggle = Some(("todo", todo));
+                }
+                let mut notes = cfg.widget_notes;
+                if setting_row(ui, "Catatan cepat", "Kotak catatan di desktop, tersimpan otomatis.", &mut notes, false) {
+                    widget_toggle = Some(("notes", notes));
+                }
+            });
             ui.add_space(24.0);
         });
 
+        if let Some((name, on)) = widget_toggle {
+            if on {
+                match start_widget(name) {
+                    Ok(()) => {
+                        if name == "todo" { self.cfg.widget_todo = true } else { self.cfg.widget_notes = true }
+                        changed = true;
+                    }
+                    Err(e) => self.say(e),
+                }
+            } else {
+                stop_widget(name);
+                if name == "todo" { self.cfg.widget_todo = false } else { self.cfg.widget_notes = false }
+                changed = true;
+            }
+        }
         if let Some(e) = autostart_err {
             self.say(e);
         }
@@ -2437,6 +2509,12 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--autostart") {
         let cfg = load_config();
         let _ = start_engine(&cfg, list_monitors().len());
+        if cfg.widget_todo {
+            let _ = start_widget("todo");
+        }
+        if cfg.widget_notes {
+            let _ = start_widget("notes");
+        }
         return Ok(());
     }
 
