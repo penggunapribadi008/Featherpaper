@@ -121,3 +121,10 @@ Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan
 - Duplikat jendela Skala di header Pengaturan (ada di screenshot) sengaja tidak dibuat.
 - Resize jendela dari tepi belum diverifikasi (jendela tanpa bingkai).
 - Item lama dari rencana (batas FPS, tray bergaya baru, telemetri, hotkey) masih belum ada.
+
+
+## Pembaruan 2 Des 2026 (v0.3.0)
+**Belum dikompilasi/diuji (tidak ada toolchain Rust di chat). Kalau build gagal, kirim log errornya.**
+- Catatan: daftar "Masalah dan keterbatasan" di atas sebagian sudah usang. Sudah ada di kode: tray, Job Object, hemat RAM (`--free-on-pause`), baca ulang monitor + restart saat susunan berubah, console menunggu Enter saat error.
+- Baru: `--fps N` (engine memakai `--vf=fps=N` di mpv; bisa mematikan hwdec penuh, ukur dulu) dan `--pause-screen-off` (notifikasi `GUID_CONSOLE_DISPLAY_STATE` lewat jendela tray). UI: baris "Batas FPS" dan "Pause saat layar mati" di Pengaturan, config `fps` dan `pause_screen_off`.
+- Masih belum ada: telemetri CPU/RAM di UI, hotkey global, menu tray gaya Stitch, indikator progres penyalinan file, tab Interactive/shader, pause saat sesi terkunci.

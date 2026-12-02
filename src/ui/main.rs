@@ -81,6 +81,10 @@ struct Config {
     autostart: bool,
     /// Pause saat laptop memakai baterai.
     pause_battery: bool,
+    /// Pause saat layar mati / monitor sleep.
+    pause_screen_off: bool,
+    /// Batas FPS: 0 = asli (tanpa batas), selain itu 15/24/30/60.
+    fps: u32,
     /// "fill" (default, kosong dianggap fill), "fit", atau "stretch".
     scale: String,
     /// 0 = tanpa suara. Suara hanya keluar dari satu monitor.
@@ -209,6 +213,12 @@ fn start_engine(cfg: &Config, n_mon: usize) -> Result<bool, String> {
     }
     if cfg.pause_battery {
         cmd.arg("--pause-battery");
+    }
+    if cfg.pause_screen_off {
+        cmd.arg("--pause-screen-off");
+    }
+    if cfg.fps > 0 {
+        cmd.arg("--fps").arg(cfg.fps.clamp(15, 120).to_string());
     }
     let scale = match cfg.scale.as_str() {
         "fit" => "fit",
@@ -2296,6 +2306,21 @@ impl App {
                     &mut cfg.scale,
                     true,
                 );
+                let mut fps_key: String = match cfg.fps {
+                    0 => "0".into(),
+                    n => n.to_string(),
+                };
+                if setting_row_choice(
+                    ui,
+                    "Batas FPS",
+                    "Asli = ikut video. Batas lebih rendah menghemat GPU, tapi gerak jadi kurang mulus.",
+                    &[("0", "Asli"), ("60", "60"), ("30", "30"), ("15", "15")],
+                    &mut fps_key,
+                    false,
+                ) {
+                    cfg.fps = fps_key.parse().unwrap_or(0);
+                    engine_changed = true;
+                }
                 let (ch, fin) = setting_row_slider(ui, "Volume", "Suara hanya keluar dari monitor pertama.", &mut cfg.volume, false);
                 if ch {
                     changed = true;
@@ -2307,6 +2332,7 @@ impl App {
             group(ui, "Hemat daya", |ui| {
                 engine_changed |= setting_row(ui, "Pause semua monitor", "Matikan untuk pause hanya monitor yang tertutup.", &mut cfg.pause_all, true);
                 engine_changed |= setting_row(ui, "Pause saat pakai baterai", "Untuk laptop.", &mut cfg.pause_battery, false);
+                engine_changed |= setting_row(ui, "Pause saat layar mati", "Berhenti memutar saat monitor tidur atau dimatikan.", &mut cfg.pause_screen_off, false);
                 engine_changed |= setting_row(ui, "Hemat RAM", "Tutup pemutar saat pause lama. Ada jeda sekitar 1 detik saat lanjut.", &mut cfg.free_on_pause, false);
             });
             group(ui, "Sistem", |ui| {

@@ -23,6 +23,8 @@ Halaman **Pengaturan** (perubahan engine berlaku setelah klik *Terapkan*):
 - Volume suara (senyap secara bawaan; suara hanya keluar dari monitor pertama).
 - Pause semua monitor saat ada fullscreen (default: hanya monitor yang tertutup).
 - Pause saat laptop memakai baterai.
+- Pause saat layar mati (monitor tidur).
+- Batas FPS: Asli / 60 / 30 / 15 (menghemat GPU).
 - Hemat RAM: tutup pemutar saat pause lama.
 - Jalan otomatis saat Windows start.
 

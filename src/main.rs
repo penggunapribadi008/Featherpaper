@@ -1,4 +1,4 @@
-// Featherpaper engine 0.2.0
+// Featherpaper engine 0.3.0
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
@@ -30,7 +30,10 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Power::{
+    GetSystemPowerStatus, RegisterPowerSettingNotification, GUID_CONSOLE_DISPLAY_STATE,
+    POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS,
+};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
@@ -58,6 +61,8 @@ static DIRTY: AtomicBool = AtomicBool::new(true);
 static QUIT: AtomicBool = AtomicBool::new(false);
 /// Pause manual lewat menu tray.
 static MANUAL_PAUSE: AtomicBool = AtomicBool::new(false);
+/// Layar sedang mati (dari notifikasi daya Windows; dipakai dengan --pause-screen-off).
+static SCREEN_OFF: AtomicBool = AtomicBool::new(false);
 /// Id pesan "TaskbarCreated" (dikirim Windows saat Explorer restart; ikon tray harus dipasang lagi).
 static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
 
@@ -149,6 +154,18 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         return LRESULT(0);
     }
     match msg {
+        // Notifikasi status layar: Data[0] = 0 mati, 1 menyala, 2 diredupkan.
+        WM_POWERBROADCAST => {
+            if wparam.0 == 0x8013 && lparam.0 != 0 {
+                // 0x8013 = PBT_POWERSETTINGCHANGE
+                let pbs = &*(lparam.0 as *const POWERBROADCAST_SETTING);
+                if pbs.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    SCREEN_OFF.store(pbs.Data[0] == 0, Ordering::Relaxed);
+                    DIRTY.store(true, Ordering::Relaxed);
+                }
+            }
+            LRESULT(1)
+        }
         WM_TRAY => {
             match (lparam.0 as u32) & 0xFFFF {
                 WM_RBUTTONUP => show_tray_menu(hwnd),
@@ -229,6 +246,8 @@ struct PlayOpts {
     volume: u32,
     /// Hanya satu monitor yang mengeluarkan suara.
     audio: bool,
+    /// Batas FPS (0 = asli, tanpa batas). Memakai filter fps mpv.
+    fps: u32,
 }
 
 /// True kalau laptop sedang memakai baterai (tidak tercolok).
@@ -299,6 +318,11 @@ fn spawn_mpv(mpv: &PathBuf, video: &str, hwnd: HWND, pipe: &str, opts: &PlayOpts
         _ => {
             cmd.arg("--panscan=1.0"); // fill: isi penuh, sisi berlebih dipotong
         }
+    }
+    if opts.fps > 0 {
+        // Catatan: filter video bisa membuat mpv memakai copy-back decoding (sedikit lebih berat per frame,
+        // tapi total beban turun kalau sumbernya 60 fps dan dibatasi 30).
+        cmd.arg(format!("--vf=fps={}", opts.fps.clamp(5, 120)));
     }
     if opts.audio {
         cmd.arg(format!("--volume={}", opts.volume.min(100)));
@@ -489,6 +513,8 @@ fn main() {
     let mut pause_battery = false;
     let mut scale = String::from("fill");
     let mut volume: u32 = 0;
+    let mut fps: u32 = 0;
+    let mut pause_screen_off = false;
     let mut mpv_arg: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
@@ -499,13 +525,15 @@ fn main() {
             "--pause-battery" => pause_battery = true,
             "--scale" => scale = args.next().unwrap_or_else(|| "fill".into()),
             "--volume" => volume = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--fps" => fps = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--pause-screen-off" => pause_screen_off = true,
             "--mpv" => mpv_arg = args.next(),
             _ => videos.push(a),
         }
     }
 
     if videos.is_empty() {
-        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--pause-battery] [--scale fill|fit|stretch] [--volume 0-100] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
+        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--pause-battery] [--pause-screen-off] [--fps 15-120] [--scale fill|fit|stretch] [--volume 0-100] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
         return;
     }
 
@@ -558,7 +586,7 @@ fn main() {
         };
         RegisterClassW(&tray_wc);
         TASKBAR_MSG.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
-        let tray_nid = CreateWindowExW(
+        let tray_hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             w!("FeatherpaperTray"),
             w!("FeatherpaperTray"),
@@ -572,8 +600,17 @@ fn main() {
             hinst,
             None,
         )
-        .ok()
-        .map(|h| tray_add(h, hinst));
+        .ok();
+        let tray_nid = tray_hwnd.map(|h| tray_add(h, hinst));
+        if pause_screen_off {
+            if let Some(h) = tray_hwnd {
+                let _ = RegisterPowerSettingNotification(
+                    HANDLE(h.0),
+                    &GUID_CONSOLE_DISPLAY_STATE,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                );
+            }
+        }
 
         // Koordinat anak WorkerW relatif terhadap pojok kiri-atas desktop virtual.
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -608,7 +645,7 @@ fn main() {
             };
 
             let pipe = format!(r"\\.\pipe\featherpaper-{}", i);
-            let opts = PlayOpts { scale: scale.clone(), volume, audio: volume > 0 && !audio_given };
+            let opts = PlayOpts { scale: scale.clone(), volume, audio: volume > 0 && !audio_given, fps };
             match spawn_mpv(&mpv, &video, hwnd, &pipe, &opts) {
                 Ok(child) => {
                     if opts.audio {
@@ -663,6 +700,7 @@ fn main() {
             if free_on_pause { ", tutup mpv saat pause lama (--free-on-pause)" } else { "" }
         );
         println!("Skala: {scale}, suara: {}, pause saat baterai: {}", if volume > 0 { format!("{volume}%") } else { "mati".into() }, if pause_battery { "ya" } else { "tidak" });
+        println!("Batas FPS: {}, pause saat layar mati: {}", if fps > 0 { fps.to_string() } else { "asli".into() }, if pause_screen_off { "ya" } else { "tidak" });
 
         let mut last = Instant::now() - Duration::from_secs(10);
         let mut changed_count = 0u32;
@@ -717,10 +755,12 @@ fn main() {
             }
             let manual = MANUAL_PAUSE.load(Ordering::Relaxed);
             let battery = pause_battery && on_battery();
+            let screen_off = pause_screen_off && SCREEN_OFF.load(Ordering::Relaxed);
 
             for wall in walls.iter_mut() {
                 let want_pause = manual
                     || battery
+                    || screen_off
                     || if pause_all {
                         any_covered
                     } else {
@@ -756,7 +796,7 @@ fn main() {
                         } else {
                             covered.get(wall.index).and_then(|c| c.as_ref())
                         };
-                        let by = by_ref.cloned().unwrap_or_else(|| (if battery { "daya baterai" } else { "pause manual" }).to_string());
+                        let by = by_ref.cloned().unwrap_or_else(|| (if screen_off { "layar mati" } else if battery { "daya baterai" } else { "pause manual" }).to_string());
                         println!("[Monitor {}] PAUSE  (ditutup: {})", wall.index + 1, by);
                     } else {
                         println!("[Monitor {}] RESUME", wall.index + 1);
