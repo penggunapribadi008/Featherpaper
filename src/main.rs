@@ -24,20 +24,24 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, GUID, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
-    GetSystemPowerStatus, RegisterPowerSettingNotification, GUID_CONSOLE_DISPLAY_STATE,
-    POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS,
+    GetSystemPowerStatus, RegisterPowerSettingNotification, POWERBROADCAST_SETTING,
+    SYSTEM_POWER_STATUS,
 };
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// GUID_CONSOLE_DISPLAY_STATE (status layar: 0 mati, 1 nyala, 2 redup). Ditulis manual karena
+/// tidak tersedia di modul Power pada crate windows 0.58.
+const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6FE69556_704A_47A0_8F24_C28D936FDA47);
 
 /// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
 const TOLERANCE: i32 = 2;
