@@ -1,4 +1,4 @@
-// Featherpaper engine 0.3.0
+// Featherpaper engine 0.3.1
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).
@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification;
 use windows::Win32::System::Power::{
     GetSystemPowerStatus, RegisterPowerSettingNotification, POWERBROADCAST_SETTING,
     SYSTEM_POWER_STATUS,
@@ -67,6 +68,8 @@ static QUIT: AtomicBool = AtomicBool::new(false);
 static MANUAL_PAUSE: AtomicBool = AtomicBool::new(false);
 /// Layar sedang mati (dari notifikasi daya Windows; dipakai dengan --pause-screen-off).
 static SCREEN_OFF: AtomicBool = AtomicBool::new(false);
+/// Sesi Windows sedang terkunci (Win+L, dipakai dengan --pause-lock).
+static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
 /// Id pesan "TaskbarCreated" (dikirim Windows saat Explorer restart; ikon tray harus dipasang lagi).
 static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
 
@@ -74,6 +77,11 @@ const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_OPEN: usize = 1;
 const TRAY_PAUSE: usize = 2;
 const TRAY_EXIT: usize = 3;
+
+/// Pesan perubahan sesi (WTSRegisterSessionNotification) dan kodenya.
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WTS_SESSION_LOCK: usize = 7;
+const WTS_SESSION_UNLOCK: usize = 8;
 
 /// Job Object: semua proses mpv ikut mati kalau featherpaper.exe berhenti (termasuk di-kill paksa).
 unsafe fn make_job() -> Option<HANDLE> {
@@ -169,6 +177,16 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 }
             }
             LRESULT(1)
+        }
+        // Sesi dikunci / dibuka: dipakai dengan --pause-lock.
+        WM_WTSSESSION_CHANGE => {
+            match wparam.0 {
+                WTS_SESSION_LOCK => SESSION_LOCKED.store(true, Ordering::Relaxed),
+                WTS_SESSION_UNLOCK => SESSION_LOCKED.store(false, Ordering::Relaxed),
+                _ => {}
+            }
+            DIRTY.store(true, Ordering::Relaxed);
+            LRESULT(0)
         }
         WM_TRAY => {
             match (lparam.0 as u32) & 0xFFFF {
@@ -557,6 +575,7 @@ fn main() {
     let mut volume: u32 = 0;
     let mut fps: u32 = 0;
     let mut pause_screen_off = false;
+    let mut pause_lock = false;
     let mut mpv_arg: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
@@ -569,13 +588,14 @@ fn main() {
             "--volume" => volume = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--fps" => fps = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--pause-screen-off" => pause_screen_off = true,
+            "--pause-lock" => pause_lock = true,
             "--mpv" => mpv_arg = args.next(),
             _ => videos.push(a),
         }
     }
 
     if videos.is_empty() {
-        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--pause-battery] [--pause-screen-off] [--fps 15-120] [--scale fill|fit|stretch] [--volume 0-100] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
+        fail("Pemakaian: featherpaper.exe <video monitor 1> [<video monitor 2> ...] [--pause-all] [--free-on-pause] [--pause-battery] [--pause-screen-off] [--pause-lock] [--fps 15-120] [--scale fill|fit|stretch] [--volume 0-100] [--mpv <path ke mpv.exe>]\n\nBiasanya engine dijalankan lewat aplikasi Featherpaper (featherpaper-ui.exe).");
         return;
     }
 
@@ -651,6 +671,13 @@ fn main() {
                     &GUID_CONSOLE_DISPLAY_STATE,
                     DEVICE_NOTIFY_WINDOW_HANDLE,
                 );
+            }
+        }
+
+        if pause_lock {
+            if let Some(h) = tray_hwnd {
+                // NOTIFY_FOR_THIS_SESSION = 0
+                let _ = WTSRegisterSessionNotification(h, 0);
             }
         }
 
@@ -797,7 +824,8 @@ fn main() {
             }
             let manual = MANUAL_PAUSE.load(Ordering::Relaxed);
             let battery = pause_battery && on_battery();
-            let screen_off = pause_screen_off && SCREEN_OFF.load(Ordering::Relaxed);
+            let screen_off = (pause_screen_off && SCREEN_OFF.load(Ordering::Relaxed))
+                || (pause_lock && SESSION_LOCKED.load(Ordering::Relaxed));
 
             for wall in walls.iter_mut() {
                 let want_pause = manual

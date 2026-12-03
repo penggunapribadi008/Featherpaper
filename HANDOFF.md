@@ -145,3 +145,17 @@ Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan
 - Halaman dipetakan ke `https://featherpaper.wallpaper/<file>` (virtual host ke folder HTML) supaya fetch/modul ES jalan; kalau pemetaan gagal dipakai `file://`.
 - Belum ada: input mouse ke halaman (wallpaper di belakang ikon desktop tidak menerima klik), thumbnail kartu dari screenshot halaman, pilih folder (saat ini pilih file index.html).
 - Contoh uji: `samples/wallpaper-contoh/index.html`.
+
+
+## Pembaruan 4 Des 2026 (v0.3.1)
+**Belum dikompilasi/diuji (tidak ada toolchain Rust di chat). Kalau build gagal, kirim log errornya.**
+- Baru: `--pause-lock` (engine pause saat sesi Windows dikunci, Win+L). Memakai `WTSRegisterSessionNotification` pada jendela tray, pesan `WM_WTSSESSION_CHANGE` (lock=7, unlock=8). Cargo.toml: fitur windows `Win32_System_RemoteDesktop`, versi 0.3.1.
+- UI: baris "Pause saat Windows dikunci" di Pengaturan > Hemat daya (config `pause_lock`).
+- Masih belum ada: telemetri CPU/RAM di UI, hotkey global, menu tray gaya Stitch, indikator progres penyalinan file, tab Interactive/shader, thumbnail kartu wallpaper HTML, input mouse ke wallpaper HTML, ganti mpv (paling akhir).
+
+
+## Aturan pengiriman file (permintaan pengguna, 4 Des 2026) - WAJIB DIIKUTI
+- Setiap pembaruan dikirim sebagai **satu folder `Featherpaper/`** (dan satu zip berisi folder itu), berisi **hanya file yang berubah** dengan struktur path yang sama seperti repo (contoh: `Featherpaper/src/main.rs`, `Featherpaper/src/ui/main.rs`, `Featherpaper/Cargo.toml`).
+- Pengguna tinggal menimpa folder itu ke repo, tanpa memindahkan file satu per satu. Jangan kirim file lepas-lepas.
+- `HANDOFF.md` dan `README.md` ikut disertakan setiap kali ada perubahan fitur.
+- Ingat: `src/main.rs` = engine, `src/ui/main.rs` = UI (jangan tertukar).

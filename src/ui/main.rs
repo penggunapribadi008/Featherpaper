@@ -86,6 +86,8 @@ struct Config {
     widget_notes: bool,
     /// Pause saat layar mati / monitor sleep.
     pause_screen_off: bool,
+    /// Pause saat sesi Windows dikunci (Win+L).
+    pause_lock: bool,
     /// Batas FPS: 0 = asli (tanpa batas), selain itu 15/24/30/60.
     fps: u32,
     /// "fill" (default, kosong dianggap fill), "fit", atau "stretch".
@@ -262,6 +264,9 @@ fn start_engine(cfg: &Config, n_mon: usize) -> Result<bool, String> {
     }
     if cfg.pause_screen_off {
         cmd.arg("--pause-screen-off");
+    }
+    if cfg.pause_lock {
+        cmd.arg("--pause-lock");
     }
     if cfg.fps > 0 {
         cmd.arg("--fps").arg(cfg.fps.clamp(15, 120).to_string());
@@ -2399,6 +2404,7 @@ impl App {
                 engine_changed |= setting_row(ui, "Pause semua monitor", "Matikan untuk pause hanya monitor yang tertutup.", &mut cfg.pause_all, true);
                 engine_changed |= setting_row(ui, "Pause saat pakai baterai", "Untuk laptop.", &mut cfg.pause_battery, false);
                 engine_changed |= setting_row(ui, "Pause saat layar mati", "Berhenti memutar saat monitor tidur atau dimatikan.", &mut cfg.pause_screen_off, false);
+                engine_changed |= setting_row(ui, "Pause saat Windows dikunci", "Berhenti memutar saat kamu menekan Win+L.", &mut cfg.pause_lock, false);
                 engine_changed |= setting_row(ui, "Hemat RAM", "Tutup pemutar saat pause lama. Ada jeda sekitar 1 detik saat lanjut.", &mut cfg.free_on_pause, false);
             });
             group(ui, "Sistem", |ui| {
