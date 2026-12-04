@@ -1,4 +1,4 @@
-// Featherpaper engine 0.3.1
+// Featherpaper engine 0.4.0
 //
 // Yang dikerjakan:
 //   1. Bikin satu jendela per monitor, ditempel di belakang ikon desktop (trik WorkerW).

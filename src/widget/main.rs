@@ -1,8 +1,8 @@
-// Featherpaper widget host 0.3.0
+// Featherpaper widget host 0.4.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
-//   featherpaper-widget.exe <nama>                      widget desktop (nama: todo | notes)
+//   featherpaper-widget.exe <nama>                      widget desktop (nama: todo | notes | pomodoro)
 //   featherpaper-widget.exe wallpaper <file.html> <hwnd>  wallpaper HTML: jendela anak dari jendela wall milik
 //                                                        engine (hwnd), dijalankan oleh featherpaper.exe.
 // Widget biasanya dijalankan oleh featherpaper-ui.exe (Pengaturan > Widget).
@@ -12,6 +12,11 @@
 // - Posisi tersimpan di %APPDATA%\Featherpaper\widgets\<nama>.pos.
 // - Data widget (localStorage) disimpan di %APPDATA%\Featherpaper\widgets\webview-data (dipakai bersama
 //   semua widget, jadi proses browser WebView2 ikut dibagi dan RAM tidak berlipat).
+// - Widget kaca: halaman yang memasang <meta name="fp-glass" content="1"> mendapat jendela transparan
+//   (latar WebView2 bening + blur-behind Windows). Sudut dibulatkan lewat region di Windows 10.
+// - Saat jendela widget tertutup jendela fullscreen/borderless di monitornya, render widget dimatikan
+//   (SetIsVisible(false)). Widget bertema waktu mengirim pesan alarm|... supaya bunyi dan notifikasi
+//   tetap muncul dari proses ini walau halamannya sedang diredam.
 // - Error ditulis ke %APPDATA%\Featherpaper\widgets\error.log (karena tidak ada jendela console).
 
 #![windows_subsystem = "windows"]
@@ -20,7 +25,9 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::OnceLock;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -30,7 +37,10 @@ use webview2_com::{
 };
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWINDOWATTRIBUTE};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -41,6 +51,46 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static NAME: OnceLock<String> = OnceLock::new();
 /// Mode wallpaper: HWND jendela wall milik engine (0 = mode widget biasa).
 static PARENT: AtomicIsize = AtomicIsize::new(0);
+
+const TIMER_WALL: usize = 1;
+const TIMER_COVER: usize = 2;
+const TIMER_TICK: usize = 3;
+const TIMER_BEEP: usize = 4;
+const TIMER_TRAY: usize = 5;
+
+/// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
+const TOLERANCE: i32 = 2;
+/// Kelas jendela yang diabaikan saat mendeteksi fullscreen.
+const IGNORED_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "FeatherpaperWall",
+    "FeatherpaperTray",
+    "FeatherpaperWidget",
+    "CEF-OSC-WIDGET",
+];
+
+/// HWND jendela widget (dipakai oleh hook event).
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Widget sedang tertutup jendela fullscreen (render dimatikan).
+static COVERED: AtomicBool = AtomicBool::new(false);
+/// Radius sudut (piksel) untuk region jendela di Windows 10. 0 = tidak dibulatkan lewat region.
+static ROUND_R: AtomicI32 = AtomicI32::new(0);
+static TICKS: AtomicU32 = AtomicU32::new(0);
+static BEEPS_LEFT: AtomicU32 = AtomicU32::new(0);
+static ICON_ADDED: AtomicBool = AtomicBool::new(false);
+static ALARM: Mutex<Option<Alarm>> = Mutex::new(None);
+
+/// Alarm yang diminta halaman (Pomodoro, countdown). Waktu dalam milidetik sejak epoch (sama dengan Date.now()).
+struct Alarm {
+    when_ms: u64,
+    sound: bool,
+    notify: bool,
+    title: String,
+    text: String,
+}
 
 thread_local! {
     static CTRL: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
@@ -79,6 +129,289 @@ unsafe fn save_pos(hwnd: HWND) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Efek kaca (blur-behind lewat SetWindowCompositionAttribute, tidak terdokumentasi tapi dipakai luas)
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+struct AccentPolicy {
+    state: u32,
+    flags: u32,
+    color: u32,
+    anim: u32,
+}
+
+#[repr(C)]
+struct CompositionAttrData {
+    attr: i32,
+    data: *mut core::ffi::c_void,
+    size: usize,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowCompositionAttribute(hwnd: HWND, data: *mut CompositionAttrData) -> BOOL;
+}
+
+#[repr(C)]
+struct OsVersionInfo {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform: u32,
+    csd: [u16; 128],
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+}
+
+/// Nomor build Windows (Windows 11 = 22000 ke atas). 0 kalau gagal dibaca.
+fn windows_build() -> u32 {
+    unsafe {
+        let mut v = OsVersionInfo {
+            size: std::mem::size_of::<OsVersionInfo>() as u32,
+            major: 0,
+            minor: 0,
+            build: 0,
+            platform: 0,
+            csd: [0; 128],
+        };
+        if RtlGetVersion(&mut v) == 0 {
+            v.build
+        } else {
+            0
+        }
+    }
+}
+
+/// Blur di belakang jendela. 3 = ACCENT_ENABLE_BLURBEHIND, 19 = WCA_ACCENTPOLICY. Warna tint dibuat oleh halaman (CSS).
+unsafe fn enable_blur(hwnd: HWND) {
+    let mut accent = AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 };
+    let mut data = CompositionAttrData {
+        attr: 19,
+        data: &mut accent as *mut AccentPolicy as *mut core::ffi::c_void,
+        size: std::mem::size_of::<AccentPolicy>(),
+    };
+    let _ = SetWindowCompositionAttribute(hwnd, &mut data);
+}
+
+/// Windows 10 tidak membulatkan sudut jendela sendiri: potong lewat region supaya blur ikut membulat.
+unsafe fn apply_round_region(hwnd: HWND) {
+    let r = ROUND_R.load(Ordering::Relaxed);
+    if r <= 0 {
+        return;
+    }
+    let mut rc = RECT::default();
+    if GetClientRect(hwnd, &mut rc).is_ok() {
+        let rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, r * 2, r * 2);
+        let _ = SetWindowRgn(hwnd, rgn, true);
+    }
+}
+
+/// Blur dinyalakan kecuali pengguna mematikannya di Pengaturan (config.json: glass_no_blur).
+fn blur_enabled() -> bool {
+    let base = std::env::var("APPDATA").unwrap_or_default();
+    let p = PathBuf::from(base).join("Featherpaper").join("config.json");
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("glass_no_blur").and_then(|b| b.as_bool()))
+        .map_or(true, |no_blur| !no_blur)
+}
+
+// ---------------------------------------------------------------------------
+// Deteksi jendela yang menutupi monitor widget (fullscreen, borderless, exclusive)
+// ---------------------------------------------------------------------------
+
+struct Scan {
+    mon: RECT,
+    covered: bool,
+}
+
+fn covers(win: &RECT, mon: &RECT) -> bool {
+    win.left <= mon.left + TOLERANCE
+        && win.top <= mon.top + TOLERANCE
+        && win.right >= mon.right - TOLERANCE
+        && win.bottom >= mon.bottom - TOLERANCE
+}
+
+unsafe extern "system" fn scan_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut Scan);
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return TRUE;
+    }
+    let mut cloaked: u32 = 0;
+    let _ = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+    if cloaked != 0 {
+        return TRUE;
+    }
+    // Overlay click-through (overlay FPS, recorder) dilewati.
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TRANSPARENT.0 != 0 {
+        return TRUE;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(hwnd, &mut cls);
+    let class = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
+    if IGNORED_CLASSES.contains(&class.as_str()) {
+        return TRUE;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(hwnd, &mut r).is_err() {
+        return TRUE;
+    }
+    if covers(&r, &ctx.mon) {
+        ctx.covered = true;
+        return FALSE; // sudah ketemu, berhenti mencari
+    }
+    TRUE
+}
+
+/// Cek apakah monitor tempat widget berada sedang tertutup; matikan atau hidupkan render widget kalau berubah.
+unsafe fn update_cover(hwnd: HWND) {
+    if PARENT.load(Ordering::Relaxed) != 0 {
+        return; // mode wallpaper: engine yang mengatur pause
+    }
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO::default();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+        return;
+    }
+    let mut ctx = Scan { mon: mi.rcMonitor, covered: false };
+    let _ = EnumWindows(Some(scan_cb), LPARAM(&mut ctx as *mut Scan as isize));
+    if COVERED.swap(ctx.covered, Ordering::Relaxed) != ctx.covered {
+        let visible = !ctx.covered;
+        CTRL.with(|c| {
+            if let Some(ctrl) = c.borrow().as_ref() {
+                let _ = ctrl.SetIsVisible(visible);
+            }
+        });
+    }
+}
+
+/// Dipanggil Windows tiap ada perubahan jendela; cek sebenarnya ditunda 150 ms (debounce) lewat timer.
+unsafe extern "system" fn on_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object == OBJID_WINDOW.0 && id_child == 0 && !hwnd.is_invalid() {
+        let m = MAIN_HWND.load(Ordering::Relaxed);
+        if m != 0 {
+            let _ = SetTimer(HWND(m as *mut core::ffi::c_void), TIMER_COVER, 150, None);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Alarm (bunyi + notifikasi), tetap jalan walau halaman widget sedang diredam
+// ---------------------------------------------------------------------------
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn put_wide<const N: usize>(dst: &mut [u16; N], s: &str) {
+    for (i, c) in s.encode_utf16().take(N - 1).enumerate() {
+        dst[i] = c;
+    }
+}
+
+/// Format pesan dari halaman: "alarm|clear" atau "alarm|<epoch_ms>|<bunyi 0/1>|<notifikasi 0/1>|<judul>|<teks>".
+fn set_alarm(rest: &str) {
+    let mut g = ALARM.lock().unwrap_or_else(|e| e.into_inner());
+    if rest == "clear" {
+        *g = None;
+        return;
+    }
+    let mut it = rest.splitn(5, '|');
+    let when = it.next().and_then(|v| v.trim().parse::<f64>().ok());
+    let sound = it.next() == Some("1");
+    let notify = it.next() == Some("1");
+    let title = it.next().unwrap_or("Featherpaper").to_string();
+    let text = it.next().unwrap_or("").to_string();
+    if let Some(w) = when {
+        *g = Some(Alarm { when_ms: w as u64, sound, notify, title, text });
+    }
+}
+
+unsafe fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap_or_default().into();
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 77;
+    nid.hIcon = LoadIconW(hinst, PCWSTR(1usize as *const u16)).unwrap_or_default();
+    if nid.hIcon.is_invalid() {
+        nid.hIcon = LoadIconW(HINSTANCE::default(), IDI_APPLICATION).unwrap_or_default();
+    }
+    nid
+}
+
+/// Notifikasi lewat balon ikon tray (Windows 10/11 menampilkannya sebagai toast dan menyimpannya di pusat notifikasi).
+/// Di game fullscreen exclusive toast bisa tidak muncul; pesannya tetap menunggu di pusat notifikasi.
+unsafe fn show_balloon(hwnd: HWND, title: &str, text: &str) {
+    let mut nid = tray_data(hwnd);
+    nid.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
+    put_wide(&mut nid.szTip, "Featherpaper");
+    put_wide(&mut nid.szInfoTitle, title);
+    put_wide(&mut nid.szInfo, text);
+    nid.dwInfoFlags = NIIF_INFO;
+    let op = if ICON_ADDED.load(Ordering::Relaxed) { NIM_MODIFY } else { NIM_ADD };
+    if Shell_NotifyIconW(op, &nid).as_bool() {
+        ICON_ADDED.store(true, Ordering::Relaxed);
+    }
+    // Ikon sementara dihapus lagi setelah 15 detik supaya tray tidak kotor.
+    let _ = SetTimer(hwnd, TIMER_TRAY, 15000, None);
+}
+
+unsafe fn remove_balloon_icon(hwnd: HWND) {
+    if ICON_ADDED.swap(false, Ordering::Relaxed) {
+        let mut nid = tray_data(hwnd);
+        nid.uFlags = NIF_ICON;
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+unsafe fn fire_alarm(hwnd: HWND, a: &Alarm) {
+    if a.sound {
+        let _ = MessageBeep(MB_ICONASTERISK);
+        BEEPS_LEFT.store(2, Ordering::Relaxed);
+        let _ = SetTimer(hwnd, TIMER_BEEP, 800, None);
+    }
+    if a.notify {
+        show_balloon(hwnd, &a.title, &a.text);
+    }
+}
+
+unsafe fn check_alarm(hwnd: HWND) {
+    let due = {
+        let mut g = ALARM.lock().unwrap_or_else(|e| e.into_inner());
+        let is_due = g.as_ref().map_or(false, |a| now_ms() >= a.when_ms);
+        if is_due {
+            g.take()
+        } else {
+            None
+        }
+    };
+    if let Some(a) = due {
+        fire_alarm(hwnd, &a);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => {
@@ -89,31 +422,62 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = ctrl.SetBounds(r);
                 }
             });
+            apply_round_region(hwnd);
             LRESULT(0)
         }
         // Mode wallpaper: ikuti jendela wall milik engine (tutup kalau engine sudah hilang, samakan ukuran,
         // dan matikan render saat wall disembunyikan engine karena tertutup jendela lain).
         WM_TIMER => {
-            let p = PARENT.load(Ordering::Relaxed);
-            if p != 0 {
-                let parent = HWND(p as *mut core::ffi::c_void);
-                if !IsWindow(parent).as_bool() {
-                    let _ = DestroyWindow(hwnd);
-                    return LRESULT(0);
-                }
-                let mut pr = RECT::default();
-                let mut mr = RECT::default();
-                if GetClientRect(parent, &mut pr).is_ok() && GetClientRect(hwnd, &mut mr).is_ok() {
-                    if pr.right != mr.right || pr.bottom != mr.bottom {
-                        let _ = MoveWindow(hwnd, 0, 0, pr.right, pr.bottom, true);
+            match wparam.0 {
+                TIMER_WALL => {
+                    let p = PARENT.load(Ordering::Relaxed);
+                    if p != 0 {
+                        let parent = HWND(p as *mut core::ffi::c_void);
+                        if !IsWindow(parent).as_bool() {
+                            let _ = DestroyWindow(hwnd);
+                            return LRESULT(0);
+                        }
+                        let mut pr = RECT::default();
+                        let mut mr = RECT::default();
+                        if GetClientRect(parent, &mut pr).is_ok() && GetClientRect(hwnd, &mut mr).is_ok() {
+                            if pr.right != mr.right || pr.bottom != mr.bottom {
+                                let _ = MoveWindow(hwnd, 0, 0, pr.right, pr.bottom, true);
+                            }
+                        }
+                        let visible = IsWindowVisible(parent).as_bool();
+                        CTRL.with(|c| {
+                            if let Some(ctrl) = c.borrow().as_ref() {
+                                let _ = ctrl.SetIsVisible(visible);
+                            }
+                        });
                     }
                 }
-                let visible = IsWindowVisible(parent).as_bool();
-                CTRL.with(|c| {
-                    if let Some(ctrl) = c.borrow().as_ref() {
-                        let _ = ctrl.SetIsVisible(visible);
+                TIMER_COVER => {
+                    let _ = KillTimer(hwnd, TIMER_COVER);
+                    update_cover(hwnd);
+                }
+                TIMER_TICK => {
+                    check_alarm(hwnd);
+                    // Cadangan kalau ada event yang terlewat: cek ulang tiap 5 detik.
+                    if TICKS.fetch_add(1, Ordering::Relaxed) % 5 == 4 {
+                        update_cover(hwnd);
                     }
-                });
+                }
+                TIMER_BEEP => {
+                    let left = BEEPS_LEFT.load(Ordering::Relaxed);
+                    if left > 0 {
+                        let _ = MessageBeep(MB_ICONASTERISK);
+                        BEEPS_LEFT.store(left - 1, Ordering::Relaxed);
+                    }
+                    if left <= 1 {
+                        let _ = KillTimer(hwnd, TIMER_BEEP);
+                    }
+                }
+                TIMER_TRAY => {
+                    let _ = KillTimer(hwnd, TIMER_TRAY);
+                    remove_balloon_icon(hwnd);
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -124,6 +488,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_DESTROY => {
             if PARENT.load(Ordering::Relaxed) == 0 {
                 save_pos(hwnd);
+                remove_balloon_icon(hwnd);
             }
             PostQuitMessage(0);
             LRESULT(0)
@@ -137,6 +502,7 @@ fn defaults(name: &str) -> (i32, i32, i32, i32) {
     // (lebar, tinggi, offset kiri dari tepi kanan layar, y)
     match name {
         "notes" => (340, 380, 760, 60),
+        "pomodoro" => (320, 400, 1880, 60),
         _ => (340, 480, 380, 60), // todo
     }
 }
@@ -161,6 +527,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "file:///{}",
         html.to_string_lossy().replace('\\', "/").replace(' ', "%20")
     );
+    // Widget kaca: halaman menandai diri dengan <meta name="fp-glass" content="1">.
+    let glass = !wallpaper_mode
+        && std::fs::read_to_string(&html)
+            .map(|t| t.contains("name=\"fp-glass\""))
+            .unwrap_or(false);
+    let blur = glass && blur_enabled();
+    // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
+    let file_url = if glass {
+        format!("{file_url}?blur={}", if blur { 1 } else { 0 })
+    } else {
+        file_url
+    };
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -208,7 +586,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 hinst,
                 None,
             )?;
-            SetTimer(h, 1, 500, None);
+            SetTimer(h, TIMER_WALL, 500, None);
             h
         } else {
         // Ukuran mengikuti skala layar; posisi awal di kanan atas, posisi tersimpan dipakai kalau ada.
@@ -251,6 +629,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &pref as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+            if glass {
+                if blur {
+                    enable_blur(hwnd);
+                }
+                // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
+                if windows_build() < 22000 {
+                    ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
+                    apply_round_region(hwnd);
+                }
+            }
             hwnd
         };
 
@@ -316,6 +704,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
                 let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 });
             }
+        } else if glass {
+            // Widget kaca: latar WebView2 bening supaya blur jendela terlihat.
+            if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
+                let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 });
+            }
         }
 
         // Pesan dari halaman: "drag" (geser jendela) dan "close" (tutup widget).
@@ -325,15 +718,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(args) = args {
                     let mut msg = PWSTR::null();
                     if args.TryGetWebMessageAsString(&mut msg).is_ok() {
-                        match take_pwstr(msg).as_str() {
-                            "drag" => {
-                                let _ = ReleaseCapture();
-                                SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
-                            }
-                            "close" => {
-                                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-                            }
-                            _ => {}
+                        let text = take_pwstr(msg);
+                        if text == "drag" {
+                            let _ = ReleaseCapture();
+                            SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                        } else if text == "close" {
+                            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        } else if let Some(rest) = text.strip_prefix("alarm|") {
+                            set_alarm(rest);
                         }
                     }
                 }
@@ -367,6 +759,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         webview.Navigate(&HSTRING::from(url))?;
         CTRL.with(|c| *c.borrow_mut() = Some(controller));
+
+        if !wallpaper_mode {
+            // Deteksi tertutup fullscreen berbasis event (ganti jendela aktif, minimize, pindah, tampil/sembunyi, cloak).
+            MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+            let ranges = [
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+                (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+                (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
+                (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+            ];
+            for (lo, hi) in ranges {
+                let _ = SetWinEventHook(
+                    lo,
+                    hi,
+                    HMODULE::default(),
+                    Some(on_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+            }
+            let _ = SetTimer(hwnd, TIMER_TICK, 1000, None);
+            let _ = SetTimer(hwnd, TIMER_COVER, 400, None);
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {

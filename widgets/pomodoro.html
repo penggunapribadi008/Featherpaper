@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Pomodoro</title>
+<!-- Widget kaca: jendela transparan + blur (diatur oleh featherpaper-widget.exe). -->
+<meta name="fp-glass" content="1">
+<style>
+  :root { --a: .45; --text:#fff; --muted:rgba(255,255,255,.72); --line:rgba(255,255,255,.28); }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { height:100%; background:transparent; color:var(--text); font:14px "Segoe UI",sans-serif; overflow:hidden; user-select:none; }
+  .wrap { position:relative; height:100%; border-radius:20px; border:1px solid var(--line); background:rgba(16,18,32,var(--a)); display:flex; flex-direction:column; align-items:center; padding:14px 18px 16px; }
+  header { width:100%; display:flex; align-items:center; gap:6px; cursor:move; padding-bottom:8px; }
+  header h1 { font-size:13px; font-weight:600; flex:1; letter-spacing:.3px; }
+  .ib { background:none; border:0; color:var(--muted); width:28px; height:28px; border-radius:8px; cursor:pointer; display:grid; place-items:center; }
+  .ib:hover { background:rgba(255,255,255,.16); color:#fff; }
+  .ib svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .chips { display:flex; gap:6px; margin:2px 0 10px; }
+  .chip { background:rgba(255,255,255,.12); border:0; color:var(--muted); font:inherit; font-size:12px; padding:5px 12px; border-radius:999px; cursor:pointer; }
+  .chip:hover { background:rgba(255,255,255,.2); }
+  .chip.on { background:rgba(255,255,255,.92); color:#1c2340; font-weight:600; }
+  .ring { position:relative; width:180px; height:180px; margin:4px 0; }
+  .ring svg { width:180px; height:180px; transform:rotate(-90deg); }
+  .ring .t { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .time { font-size:44px; font-weight:300; font-variant-numeric:tabular-nums; letter-spacing:1px; }
+  .sub { font-size:12px; color:var(--muted); margin-top:2px; }
+  .ctrl { display:flex; gap:10px; align-items:center; margin-top:10px; }
+  .main { width:54px; height:40px; border-radius:20px; border:0; background:rgba(255,255,255,.92); color:#1c2340; cursor:pointer; display:grid; place-items:center; }
+  .main:hover { background:#fff; }
+  .main svg { width:20px; height:20px; fill:currentColor; stroke:none; }
+  .sec { width:40px; height:40px; border-radius:20px; border:0; background:rgba(255,255,255,.16); color:#fff; cursor:pointer; display:grid; place-items:center; }
+  .sec:hover { background:rgba(255,255,255,.28); }
+  .sec svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .dots { display:flex; gap:7px; margin-top:12px; }
+  .dot { width:9px; height:9px; border-radius:50%; border:1.5px solid rgba(255,255,255,.7); }
+  .dot.on { background:#fff; border-color:#fff; }
+  /* Panel pengaturan menutupi isi widget */
+  .panel { position:absolute; inset:48px 0 0 0; padding:4px 18px 14px; display:none; flex-direction:column; gap:8px; overflow-y:auto; }
+  .panel.show { display:flex; background:rgba(16,18,32,.55); border-radius:0 0 19px 19px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px; }
+  .row label { color:var(--muted); }
+  .row input[type=number] { width:60px; background:rgba(255,255,255,.14); border:1px solid var(--line); color:#fff; border-radius:8px; padding:4px 6px; font:inherit; text-align:center; outline:none; user-select:text; }
+  .row input[type=range] { width:110px; accent-color:#fff; }
+  .row input[type=checkbox] { width:18px; height:18px; accent-color:#fff; }
+  .test { align-self:flex-start; margin-top:4px; background:rgba(255,255,255,.16); border:0; color:#fff; font:inherit; font-size:12px; padding:6px 12px; border-radius:999px; cursor:pointer; }
+  .test:hover { background:rgba(255,255,255,.28); }
+  .hint { font-size:11px; color:var(--muted); line-height:1.4; }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <header id="drag">
+    <h1>Pomodoro</h1>
+    <button class="ib" id="gear" title="Pengaturan"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <button class="ib" id="close" title="Tutup widget"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </header>
+
+  <div class="chips">
+    <button class="chip" data-mode="focus">Fokus</button>
+    <button class="chip" data-mode="short">Istirahat</button>
+    <button class="chip" data-mode="long">Panjang</button>
+  </div>
+
+  <div class="ring">
+    <svg viewBox="0 0 180 180">
+      <circle cx="90" cy="90" r="78" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="7"/>
+      <circle id="arc" cx="90" cy="90" r="78" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-dasharray="490.09" stroke-dashoffset="0"/>
+    </svg>
+    <div class="t"><div class="time" id="time">25:00</div><div class="sub" id="sub">Fokus</div></div>
+  </div>
+
+  <div class="ctrl">
+    <button class="sec" id="reset" title="Ulang"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button>
+    <button class="main" id="toggle" title="Mulai / jeda"></button>
+    <button class="sec" id="skip" title="Lewati"><svg viewBox="0 0 24 24"><path d="M5 5l10 7-10 7z"/><path d="M19 5v14"/></svg></button>
+  </div>
+  <div class="dots" id="dots"></div>
+
+  <div class="panel" id="panel">
+    <div class="row"><label>Fokus (menit)</label><input type="number" id="c_focus" min="1" max="180"></div>
+    <div class="row"><label>Istirahat (menit)</label><input type="number" id="c_short" min="1" max="60"></div>
+    <div class="row"><label>Istirahat panjang (menit)</label><input type="number" id="c_long" min="1" max="120"></div>
+    <div class="row"><label>Sesi sebelum istirahat panjang</label><input type="number" id="c_every" min="2" max="10"></div>
+    <div class="row"><label>Bunyi saat selesai</label><input type="checkbox" id="c_sound"></div>
+    <div class="row"><label>Notifikasi saat selesai</label><input type="checkbox" id="c_notify"></div>
+    <div class="row"><label>Kegelapan kaca</label><input type="range" id="c_tint" min="10" max="90" step="1"></div>
+    <button class="test" id="test">Tes bunyi dan notifikasi</button>
+    <div class="hint">Waktu tetap berjalan dan bunyi tetap berbunyi walau widget tertutup game fullscreen. Notifikasi di game exclusive fullscreen bisa tertahan sampai kamu keluar dari game.</div>
+  </div>
+</div>
+
+<script>
+  const KEY = "featherpaper.pomodoro.v1";
+  const C = 2 * Math.PI * 78;
+  const blurOn = new URLSearchParams(location.search).get("blur") !== "0";
+  const post = m => { try { window.chrome.webview.postMessage(m); } catch (e) {} };
+  const $ = id => document.getElementById(id);
+  const NAMES = { focus: "Fokus", short: "Istirahat", long: "Istirahat panjang" };
+
+  const DEF = { focus: 25, short: 5, long: 15, every: 4, sound: true, notify: true, tint: null };
+  let S = { mode: "focus", status: "idle", endAt: 0, left: 25 * 60000, done: 0, cfg: { ...DEF } };
+
+  function load() {
+    try {
+      const t = JSON.parse(localStorage.getItem(KEY));
+      if (t && t.cfg) S = { ...S, ...t, cfg: { ...DEF, ...t.cfg } };
+    } catch (e) {}
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+
+  const dur = m => S.cfg[m] * 60000;
+  const remaining = () => S.status === "run" ? Math.max(0, S.endAt - Date.now()) : S.left;
+
+  function tintAlpha() {
+    const t = S.cfg.tint;
+    return (t == null ? (blurOn ? 45 : 70) : t) / 100;
+  }
+
+  // Alarm dipegang oleh proses widget (bukan halaman), jadi tetap berbunyi walau halaman diredam.
+  function nextMode() {
+    if (S.mode !== "focus") return "focus";
+    return ((S.done + 1) % S.cfg.every === 0) ? "long" : "short";
+  }
+  function scheduleAlarm() {
+    const nm = nextMode();
+    const title = S.mode === "focus" ? "Fokus selesai" : NAMES[S.mode] + " selesai";
+    const text = S.mode === "focus" ? "Waktunya " + NAMES[nm].toLowerCase() + " " + S.cfg[nm] + " menit." : "Waktunya kembali fokus.";
+    post("alarm|" + S.endAt + "|" + (S.cfg.sound ? 1 : 0) + "|" + (S.cfg.notify ? 1 : 0) + "|" + title + "|" + text);
+  }
+  const clearAlarm = () => post("alarm|clear");
+
+  function start() {
+    if (S.status === "run") return;
+    if (S.left <= 0) S.left = dur(S.mode);
+    S.endAt = Date.now() + S.left;
+    S.status = "run";
+    scheduleAlarm(); save(); render();
+  }
+  function pause() {
+    if (S.status !== "run") return;
+    S.left = Math.max(0, S.endAt - Date.now());
+    S.status = "pause";
+    clearAlarm(); save(); render();
+  }
+  function setMode(m) {
+    S.mode = m; S.status = "idle"; S.left = dur(m);
+    clearAlarm(); save(); render();
+  }
+  function reset() { setMode(S.mode); }
+  function finish(counted) {
+    const nm = nextMode();
+    if (counted && S.mode === "focus") S.done++;
+    S.mode = nm; S.status = "idle"; S.left = dur(nm);
+    save(); render();
+  }
+  function skip() { clearAlarm(); finish(true); }
+
+  const fmt = ms => {
+    const s = Math.ceil(ms / 1000);
+    return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+  };
+
+  const PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>';
+  const PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>';
+
+  function render() {
+    const rem = remaining();
+    const total = dur(S.mode);
+    $("time").textContent = fmt(rem);
+    $("sub").textContent = NAMES[S.mode] + (S.status === "pause" ? " (jeda)" : "");
+    $("arc").setAttribute("stroke-dashoffset", String(C * (1 - Math.min(1, rem / total))));
+    $("arc").setAttribute("stroke-dasharray", String(C));
+    $("toggle").innerHTML = S.status === "run" ? PAUSE : PLAY;
+    document.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c.dataset.mode === S.mode));
+    const every = S.cfg.every;
+    const full = S.mode === "long" && S.done > 0 && S.done % every === 0;
+    const n = full ? every : S.done % every;
+    $("dots").innerHTML = "";
+    for (let i = 0; i < every; i++) {
+      const d = document.createElement("span");
+      d.className = "dot" + (i < n ? " on" : "");
+      $("dots").appendChild(d);
+    }
+    document.documentElement.style.setProperty("--a", String(tintAlpha()));
+  }
+
+  function tick() {
+    if (S.status === "run" && Date.now() >= S.endAt) finish(true);
+    else render();
+  }
+
+  // Panel pengaturan
+  function fillPanel() {
+    $("c_focus").value = S.cfg.focus; $("c_short").value = S.cfg.short; $("c_long").value = S.cfg.long;
+    $("c_every").value = S.cfg.every; $("c_sound").checked = S.cfg.sound; $("c_notify").checked = S.cfg.notify;
+    $("c_tint").value = Math.round(tintAlpha() * 100);
+  }
+  function num(id, min, max, fallback) {
+    const v = parseInt($(id).value, 10);
+    return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+  }
+  function readPanel() {
+    S.cfg.focus = num("c_focus", 1, 180, DEF.focus);
+    S.cfg.short = num("c_short", 1, 60, DEF.short);
+    S.cfg.long = num("c_long", 1, 120, DEF.long);
+    S.cfg.every = num("c_every", 2, 10, DEF.every);
+    S.cfg.sound = $("c_sound").checked;
+    S.cfg.notify = $("c_notify").checked;
+    S.cfg.tint = parseInt($("c_tint").value, 10);
+    if (S.status === "idle") S.left = dur(S.mode);
+    else if (S.status === "run") scheduleAlarm(); // pengaturan bunyi/notifikasi ikut diperbarui
+    save(); render();
+  }
+  ["c_focus", "c_short", "c_long", "c_every", "c_sound", "c_notify", "c_tint"].forEach(id => {
+    $(id).addEventListener("input", readPanel);
+  });
+
+  $("gear").onclick = () => { fillPanel(); $("panel").classList.toggle("show"); };
+  $("test").onclick = () => {
+    post("alarm|" + (Date.now() + 500) + "|" + ($("c_sound").checked ? 1 : 0) + "|" + ($("c_notify").checked ? 1 : 0) + "|Pomodoro|Tes bunyi dan notifikasi berhasil.");
+  };
+  $("toggle").onclick = () => (S.status === "run" ? pause() : start());
+  $("reset").onclick = reset;
+  $("skip").onclick = skip;
+  document.querySelectorAll(".chip").forEach(c => c.onclick = () => setMode(c.dataset.mode));
+  $("close").onclick = () => post("close");
+  $("drag").addEventListener("mousedown", e => {
+    if (e.button === 0 && !e.target.closest("button")) post("drag");
+  });
+
+  document.addEventListener("visibilitychange", tick);
+  load();
+  // Kalau widget dibuka lagi setelah waktu lewat: selesaikan dulu supaya tampilan benar.
+  if (S.status === "run" && Date.now() >= S.endAt) finish(true);
+  else if (S.status === "run") scheduleAlarm(); // proses widget baru: daftarkan ulang alarm
+  render();
+  setInterval(tick, 250);
+</script>
+</body>
+</html>

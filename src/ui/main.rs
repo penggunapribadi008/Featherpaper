@@ -84,6 +84,10 @@ struct Config {
     /// Widget desktop yang diaktifkan.
     widget_todo: bool,
     widget_notes: bool,
+    /// Widget Pomodoro (kaca).
+    widget_pomodoro: bool,
+    /// Matikan efek blur pada widget kaca (blur menambah beban GPU). Default: blur menyala.
+    glass_no_blur: bool,
     /// Pause saat layar mati / monitor sleep.
     pause_screen_off: bool,
     /// Pause saat sesi Windows dikunci (Win+L).
@@ -188,7 +192,7 @@ fn widget_exe() -> PathBuf {
     exe_dir().join("featherpaper-widget.exe")
 }
 
-/// Jalankan satu widget desktop ("todo" atau "notes"). Satu nama = satu jendela (dijaga oleh widget-nya).
+/// Jalankan satu widget desktop ("todo", "notes", atau "pomodoro"). Satu nama = satu jendela (dijaga oleh widget-nya).
 fn start_widget(name: &str) -> Result<(), String> {
     let exe = widget_exe();
     if !exe.exists() {
@@ -225,6 +229,14 @@ fn stop_widget(name: &'static str) {
         std::thread::sleep(Duration::from_millis(1500));
         run(true);
     });
+}
+
+fn widget_flag(cfg: &mut Config, name: &str) -> &mut bool {
+    match name {
+        "todo" => &mut cfg.widget_todo,
+        "notes" => &mut cfg.widget_notes,
+        _ => &mut cfg.widget_pomodoro,
+    }
 }
 
 fn engine_running() -> bool {
@@ -2428,6 +2440,15 @@ impl App {
                 if setting_row(ui, "Catatan cepat", "Kotak catatan di desktop, tersimpan otomatis.", &mut notes, false) {
                     widget_toggle = Some(("notes", notes));
                 }
+                let mut pomo = cfg.widget_pomodoro;
+                if setting_row(ui, "Pomodoro (kaca)", "Timer fokus dan istirahat. Tetap jalan dan berbunyi walau tertutup game fullscreen.", &mut pomo, false) {
+                    widget_toggle = Some(("pomodoro", pomo));
+                }
+                let mut blur = !cfg.glass_no_blur;
+                if setting_row(ui, "Blur pada widget kaca", "Matikan untuk menghemat GPU. Berlaku saat widget dijalankan ulang.", &mut blur, false) {
+                    cfg.glass_no_blur = !blur;
+                    changed = true;
+                }
             });
             ui.add_space(24.0);
         });
@@ -2436,14 +2457,14 @@ impl App {
             if on {
                 match start_widget(name) {
                     Ok(()) => {
-                        if name == "todo" { self.cfg.widget_todo = true } else { self.cfg.widget_notes = true }
+                        *widget_flag(&mut self.cfg, name) = true;
                         changed = true;
                     }
                     Err(e) => self.say(e),
                 }
             } else {
                 stop_widget(name);
-                if name == "todo" { self.cfg.widget_todo = false } else { self.cfg.widget_notes = false }
+                *widget_flag(&mut self.cfg, name) = false;
                 changed = true;
             }
         }
@@ -2539,6 +2560,9 @@ fn main() -> eframe::Result<()> {
         }
         if cfg.widget_notes {
             let _ = start_widget("notes");
+        }
+        if cfg.widget_pomodoro {
+            let _ = start_widget("pomodoro");
         }
         return Ok(());
     }

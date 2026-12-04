@@ -159,3 +159,28 @@ Ide asalnya: launcher game ala LaunchBox dengan fitur "game booster". Kesimpulan
 - Pengguna tinggal menimpa folder itu ke repo, tanpa memindahkan file satu per satu. Jangan kirim file lepas-lepas.
 - `HANDOFF.md` dan `README.md` ikut disertakan setiap kali ada perubahan fitur.
 - Ingat: `src/main.rs` = engine, `src/ui/main.rs` = UI (jangan tertukar).
+
+
+## Pembaruan 4 Des 2026 (v0.4.0): widget kaca + Pomodoro
+**Belum dikompilasi/diuji (tidak ada toolchain Rust di chat). Kalau build gagal, kirim log errornya.** Widget dibuild opsional (continue-on-error), jadi kegagalan di `src/widget/main.rs` hanya membuat widget tidak ikut terpasang.
+
+Keputusan pengguna: widget berupa jendela terpisah (bukan satu scene meja); gaya visual utama **kaca transparan**; widget **mati saat tertutup** fullscreen/borderless/exclusive, kecuali yang berhubungan dengan waktu (Pomodoro/jam) yang tetap jalan; saat Pomodoro selesai: **bunyi + notifikasi**.
+
+### Yang dikerjakan
+- `widgets/pomodoro.html` (baru): widget kaca. Waktu berbasis jam selesai pasti (`endAt`), state di localStorage (`featherpaper.pomodoro.v1`). Pengaturan di panel roda gigi: durasi fokus/istirahat/panjang, sesi per siklus, bunyi, notifikasi, kegelapan kaca, tombol tes. Halaman menandai diri dengan `<meta name="fp-glass" content="1">`.
+- `src/widget/main.rs` (host):
+  - Kaca: halaman dengan meta `fp-glass` -> latar WebView2 bening (A=0), blur-behind lewat `SetWindowCompositionAttribute` (ACCENT_ENABLE_BLURBEHIND=3, tanpa tint; tint dibuat CSS). Windows 10 (build < 22000): sudut dibulatkan lewat `SetWindowRgn` (radius 20 px CSS x DPI); Windows 11 memakai DWM. URL diberi `?blur=0|1` supaya halaman memilih tint bawaan.
+  - Blur dibaca dari `%APPDATA%\Featherpaper\config.json` (`glass_no_blur`, default blur nyala).
+  - Tertutup fullscreen: `SetWinEventHook` (sama seperti engine) memicu timer debounce 150 ms -> `update_cover` (EnumWindows, kelas diabaikan: Progman, WorkerW, taskbar, FeatherpaperWall/Tray/Widget, CEF-OSC-WIDGET; cloaked dan click-through dilewati) pada monitor tempat widget berada -> `SetIsVisible(false/true)`. Cek cadangan tiap 5 detik.
+  - Alarm: halaman mengirim `alarm|<epoch_ms>|<bunyi 0/1>|<notif 0/1>|<judul>|<teks>` atau `alarm|clear`. Host menyimpan satu alarm, timer 1 detik memeriksa, lalu bunyi (`MessageBeep`, 3x) dan notifikasi (balon ikon tray, `Shell_NotifyIconW`, ikon dihapus setelah 15 detik).
+  - Ukuran bawaan `pomodoro` 320x400, posisi kiri atas.
+- `src/ui/main.rs`: config `widget_pomodoro`, `glass_no_blur`; baris Pengaturan > Widget "Pomodoro (kaca)" dan "Blur pada widget kaca"; `--autostart` ikut menjalankan Pomodoro.
+- Versi 0.4.0 (juga membawa perubahan 0.3.1: `--pause-lock`).
+
+### Belum dikerjakan / perlu dicek
+- Semua belum diuji jalan: cek apakah latar benar-benar bening dan blur terlihat di Windows 10, apakah sudut membulat rapi, apakah bunyi dan notifikasi muncul saat tertutup game, dan apakah widget kembali menyala setelah keluar dari fullscreen.
+- `TrySuspend` WebView2 (menidurkan halaman penuh saat tertutup) belum dibuat; sekarang hanya `SetIsVisible(false)` (render berhenti, timer halaman diperlambat Chromium).
+- To-do dan Catatan masih tema gelap lama (belum kaca); widget lain (jam, kalender, monitor sistem) belum ada.
+- Alarm hanya satu per widget dan hilang kalau proses widget ditutup.
+- Notifikasi di exclusive fullscreen bisa tertahan (Focus Assist/game), bunyi tetap terdengar.
+- Blur memakai API tidak terdokumentasi; di Windows 10 geser widget bisa terasa berat.

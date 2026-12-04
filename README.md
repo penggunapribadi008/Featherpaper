@@ -32,6 +32,14 @@ Halaman **Pengaturan** (perubahan engine berlaku setelah klik *Terapkan*):
 
 Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.
 
+### Widget desktop
+
+Aktifkan di **Pengaturan > Widget**: To-do, Catatan cepat, dan **Pomodoro (kaca)**. Widget berupa jendela kecil yang bisa digeser lewat bagian atasnya; posisinya diingat.
+
+- **Kaca:** widget bertanda `<meta name="fp-glass" content="1">` memakai latar transparan dengan blur Windows. Blur bisa dimatikan di Pengaturan (menghemat GPU); tingkat kegelapan kaca diatur di pengaturan widgetnya sendiri (ikon roda gigi).
+- **Tertutup fullscreen:** kalau game fullscreen/borderless/exclusive menutupi monitor tempat widget berada, tampilan widget dimatikan sampai kamu kembali ke desktop.
+- **Pomodoro:** waktu dihitung dari jam selesai yang pasti, jadi tetap akurat walau widget tertutup. Bunyi dan notifikasi saat selesai dipegang oleh proses widget, jadi tetap muncul. Di game exclusive fullscreen notifikasi bisa tertahan sampai kamu keluar dari game, tapi bunyi tetap terdengar. Ada tombol "Tes bunyi dan notifikasi" di pengaturan widget.
+
 ### Font (opsional)
 
 UI memakai Segoe UI bawaan Windows. Untuk tampilan persis desain, taruh `PlusJakartaSans-Regular.ttf` dan `PlusJakartaSans-SemiBold.ttf` (versi static, bukan variable) di folder `assets/fonts/` repo; workflow akan menyalinnya ke folder `fonts` di samping exe.
