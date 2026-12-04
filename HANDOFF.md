@@ -221,3 +221,8 @@ Error dari Annotations run (widget host tidak pernah terbuild sebelumnya, termas
 ### Perbaikan build widget (v0.5.2)
 - Satu-satunya error yang tersisa di run sebelumnya: `E0433 cannot find type EventRegistrationToken` (`src/widget/main.rs`, pendaftaran `add_WebMessageReceived`). Diganti `let mut token = Default::default();` supaya tipenya mengikuti parameter fungsi (di webview2-com 0.33 bisa berupa i64). Versi 0.5.2.
 - Error borrow-checker (kalau ada) baru muncul setelah error tipe hilang; kirim Annotations/Summary lagi kalau widget masih gagal terbuild.
+
+### Perbaikan build widget (v0.5.3)
+- Run v0.5.2: tidak ada error kompilasi lagi, tapi langkah widget tetap exit code 101 dan ringkasan kosong. Dugaan kuat: error linker. `SetWindowCompositionAttribute` (undocumented) tidak ada di user32.lib. Sekarang dimuat dinamis lewat `GetModuleHandleW` + `GetProcAddress` (`dll_proc`); `RtlGetVersion` juga dimuat dinamis (tidak lagi `#[link(name="ntdll")]`). Hanya `MessageBeep` yang masih lewat `extern` (ekspor resmi user32).
+- Workflow: filter log kini juga menangkap baris `error:` tanpa awalan file, `LNK####`, `unresolved external`; ringkasan menyertakan 30 baris terakhir log supaya apa pun penyebabnya terlihat.
+- Versi 0.5.3.

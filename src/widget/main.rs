@@ -43,7 +43,7 @@ use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, GetMonitorInfoW, Monitor
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -151,9 +151,15 @@ struct CompositionAttrData {
 
 #[link(name = "user32")]
 extern "system" {
-    fn SetWindowCompositionAttribute(hwnd: HWND, data: *mut CompositionAttrData) -> BOOL;
     /// 0x40 = MB_ICONASTERISK (bunyi "informasi" bawaan Windows).
     fn MessageBeep(utype: u32) -> BOOL;
+}
+
+/// Alamat fungsi dari DLL yang sudah dimuat. Dipakai untuk API yang tidak ada di import library
+/// (SetWindowCompositionAttribute) supaya tidak terjadi error linker.
+unsafe fn dll_proc(dll: &str, name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
+    let module = GetModuleHandleW(&HSTRING::from(dll)).ok()?;
+    GetProcAddress(module, windows::core::PCSTR(name.as_ptr()))
 }
 
 #[repr(C)]
@@ -166,10 +172,8 @@ struct OsVersionInfo {
     csd: [u16; 128],
 }
 
-#[link(name = "ntdll")]
-extern "system" {
-    fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
-}
+type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfo) -> i32;
+type SetCompositionAttrFn = unsafe extern "system" fn(HWND, *mut CompositionAttrData) -> BOOL;
 
 /// Nomor build Windows (Windows 11 = 22000 ke atas). 0 kalau gagal dibaca.
 fn windows_build() -> u32 {
@@ -182,10 +186,16 @@ fn windows_build() -> u32 {
             platform: 0,
             csd: [0; 128],
         };
-        if RtlGetVersion(&mut v) == 0 {
-            v.build
-        } else {
-            0
+        match dll_proc("ntdll.dll", b"RtlGetVersion\0") {
+            Some(addr) => {
+                let f: RtlGetVersionFn = std::mem::transmute(addr);
+                if f(&mut v) == 0 {
+                    v.build
+                } else {
+                    0
+                }
+            }
+            None => 0,
         }
     }
 }
@@ -198,7 +208,10 @@ unsafe fn enable_blur(hwnd: HWND) {
         data: &mut accent as *mut AccentPolicy as *mut core::ffi::c_void,
         size: std::mem::size_of::<AccentPolicy>(),
     };
-    let _ = SetWindowCompositionAttribute(hwnd, &mut data);
+    if let Some(addr) = dll_proc("user32.dll", b"SetWindowCompositionAttribute\0") {
+        let f: SetCompositionAttrFn = std::mem::transmute(addr);
+        let _ = f(hwnd, &mut data);
+    }
 }
 
 /// Windows 10 tidak membulatkan sudut jendela sendiri: potong lewat region supaya blur ikut membulat.
