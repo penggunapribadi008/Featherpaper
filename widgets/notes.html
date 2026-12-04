@@ -3,38 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="fp-title" content="Catatan cepat">
-<meta name="fp-desc" content="Kotak catatan di desktop, tersimpan otomatis.">
-<meta name="fp-size" content="340x380">
-<title>Catatan</title>
+<meta name="fp-desc" content="Kotak catatan berlatar kaca di desktop, tersimpan otomatis.">
+<meta name="fp-size" content="320x360">
+<meta name="fp-glass" content="1">
+<title>Catatan cepat</title>
+<link rel="stylesheet" href="fp-glass.css">
 <style>
-  :root { --bg:#17090d; --card:#241218; --line:#3a1f27; --text:#f6e9ea; --muted:#a88a90; --coral:#ea4c66; --coral2:#f2647c; }
-  * { box-sizing:border-box; margin:0; padding:0; }
-  html, body { height:100%; background:var(--bg); color:var(--text); font:14px "Segoe UI",sans-serif; overflow:hidden; }
-  .wrap { display:flex; flex-direction:column; height:100%; border:1px solid var(--line); }
-  header { display:flex; align-items:center; gap:8px; padding:12px 14px; cursor:move; background:linear-gradient(135deg,#2c1219,#1b0b10); border-bottom:1px solid var(--line); user-select:none; }
-  header h1 { font-size:14px; font-weight:600; flex:1; letter-spacing:.2px; }
-  header .state { font-size:12px; color:var(--muted); }
-  header button { background:none; border:0; color:var(--muted); font-size:16px; cursor:pointer; width:26px; height:26px; border-radius:6px; }
-  header button:hover { background:#3a1f27; color:var(--text); }
-  textarea { flex:1; margin:12px 14px 6px; background:var(--card); border:1px solid var(--line); color:var(--text); padding:12px; border-radius:10px; font:inherit; line-height:1.5; resize:none; outline:none; }
-  textarea:focus { border-color:var(--coral); }
-  footer { padding:4px 16px 12px; font-size:12px; color:var(--muted); display:flex; justify-content:space-between; user-select:none; }
-  ::-webkit-scrollbar { width:8px; } ::-webkit-scrollbar-thumb { background:#3a1f27; border-radius:4px; }
+  textarea { flex: 1; margin: 4px 14px 6px; background: var(--chip); border: 1px solid var(--line); color: var(--fg); padding: 12px; border-radius: 14px; font: inherit; line-height: 1.55; resize: none; outline: none; user-select: text; }
+  textarea::placeholder { color: var(--muted); }
+  textarea:focus { border-color: var(--accent); }
+  footer { padding: 4px 18px 12px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; flex: none; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header id="drag">
-    <h1>Catatan cepat</h1><span class="state" id="state"></span>
-    <button id="close" title="Tutup widget">✕</button>
-  </header>
+  <div class="top" id="drag">
+    <h1>Catatan</h1><span class="sub" id="state"></span>
+    <button class="ib" id="close" title="Tutup widget"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
   <textarea id="note" placeholder="Tulis apa saja di sini. Tersimpan otomatis." spellcheck="false"></textarea>
   <footer><span id="chars">0 karakter</span><span id="words">0 kata</span></footer>
 </div>
+<script src="fp-glass.js"></script>
 <script>
   const KEY = "featherpaper.notes.v1";
   const note = document.getElementById("note");
-  const post = m => { try { window.chrome.webview.postMessage(m); } catch (e) {} };
   let timer = null;
 
   function stats() {
@@ -56,10 +49,7 @@
     timer = setTimeout(save, 400);
   });
   window.addEventListener("blur", () => { clearTimeout(timer); save(); });
-  document.getElementById("close").onclick = () => { save(); post("close"); };
-  document.getElementById("drag").addEventListener("mousedown", e => {
-    if (e.button === 0 && !e.target.closest("button")) post("drag");
-  });
+  fp.bind({ onClose: save });
 </script>
 </body>
 </html>

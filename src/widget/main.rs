@@ -1,4 +1,4 @@
-// Featherpaper widget host 0.5.0
+// Featherpaper widget host 0.6.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
@@ -81,14 +81,18 @@ static COVERED: AtomicBool = AtomicBool::new(false);
 static ROUND_R: AtomicI32 = AtomicI32::new(0);
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static BEEPS_LEFT: AtomicU32 = AtomicU32::new(0);
+static BEEP_CODE: AtomicU32 = AtomicU32::new(0x40);
 static ICON_ADDED: AtomicBool = AtomicBool::new(false);
 static ALARM: Mutex<Option<Alarm>> = Mutex::new(None);
 
 /// Alarm yang diminta halaman (Pomodoro, countdown). Waktu dalam milidetik sejak epoch (sama dengan Date.now()).
 struct Alarm {
     when_ms: u64,
-    sound: bool,
+    /// 0 = tanpa bunyi; 1..5 = jenis bunyi bawaan Windows (lihat beep_code).
+    sound: u32,
     notify: bool,
+    /// Berapa kali bunyi diulang (1..10).
+    repeat: u32,
     title: String,
     text: String,
 }
@@ -346,21 +350,34 @@ fn put_wide<const N: usize>(dst: &mut [u16; N], s: &str) {
     }
 }
 
-/// Format pesan dari halaman: "alarm|clear" atau "alarm|<epoch_ms>|<bunyi 0/1>|<notifikasi 0/1>|<judul>|<teks>".
+/// Kode MessageBeep: 1 info, 2 peringatan, 3 kesalahan, 4 tanya, selain itu bunyi standar.
+fn beep_code(kind: u32) -> u32 {
+    match kind {
+        1 => 0x40,
+        2 => 0x30,
+        3 => 0x10,
+        4 => 0x20,
+        _ => 0,
+    }
+}
+
+/// Format pesan dari halaman: "alarm|clear" atau
+/// "alarm|<epoch_ms>|<bunyi 0..5>|<notifikasi 0/1>|<ulang>|<judul>|<teks>".
 fn set_alarm(rest: &str) {
     let mut g = ALARM.lock().unwrap_or_else(|e| e.into_inner());
     if rest == "clear" {
         *g = None;
         return;
     }
-    let mut it = rest.splitn(5, '|');
+    let mut it = rest.splitn(6, '|');
     let when = it.next().and_then(|v| v.trim().parse::<f64>().ok());
-    let sound = it.next() == Some("1");
+    let sound = it.next().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
     let notify = it.next() == Some("1");
+    let repeat = it.next().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(3).clamp(1, 10);
     let title = it.next().unwrap_or("Featherpaper").to_string();
     let text = it.next().unwrap_or("").to_string();
     if let Some(w) = when {
-        *g = Some(Alarm { when_ms: w as u64, sound, notify, title, text });
+        *g = Some(Alarm { when_ms: w as u64, sound, notify, repeat, title, text });
     }
 }
 
@@ -403,10 +420,15 @@ unsafe fn remove_balloon_icon(hwnd: HWND) {
 }
 
 unsafe fn fire_alarm(hwnd: HWND, a: &Alarm) {
-    if a.sound {
-        let _ = MessageBeep(0x40);
-        BEEPS_LEFT.store(2, Ordering::Relaxed);
-        let _ = SetTimer(hwnd, TIMER_BEEP, 800, None);
+    if a.sound > 0 {
+        let code = beep_code(a.sound);
+        BEEP_CODE.store(code, Ordering::Relaxed);
+        let _ = MessageBeep(code);
+        let left = a.repeat.saturating_sub(1);
+        BEEPS_LEFT.store(left, Ordering::Relaxed);
+        if left > 0 {
+            let _ = SetTimer(hwnd, TIMER_BEEP, 800, None);
+        }
     }
     if a.notify {
         show_balloon(hwnd, &a.title, &a.text);
@@ -482,7 +504,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 TIMER_BEEP => {
                     let left = BEEPS_LEFT.load(Ordering::Relaxed);
                     if left > 0 {
-                        let _ = MessageBeep(0x40);
+                        let _ = MessageBeep(BEEP_CODE.load(Ordering::Relaxed));
                         BEEPS_LEFT.store(left - 1, Ordering::Relaxed);
                     }
                     if left <= 1 {

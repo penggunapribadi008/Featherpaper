@@ -1,0 +1,32 @@
+/* Gaya kaca bersama untuk widget bawaan Featherpaper.
+   Dipakai lewat <link rel="stylesheet" href="fp-glass.css"> + <script src="fp-glass.js">.
+   Widget buatan sendiri boleh menyalin dan memakainya juga (letakkan di folder yang sama). */
+:root {
+  --a: .45;                                   /* kegelapan kaca (diatur oleh fp-glass.js) */
+  --fg: #fff;
+  --muted: rgba(255,255,255,.68);
+  --line: rgba(255,255,255,.26);
+  --chip: rgba(255,255,255,.13);
+  --chip-hover: rgba(255,255,255,.22);
+  --accent: #ffffff;
+  --ink: #1c2340;                             /* warna teks di atas aksen */
+  --panel: rgb(21,23,39);                     /* latar panel pengaturan (solid, tidak tembus) */
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: transparent; color: var(--fg); font: 14px "Segoe UI", sans-serif; overflow: hidden; user-select: none; }
+.wrap { position: relative; height: 100%; display: flex; flex-direction: column; border-radius: 20px; border: 1px solid var(--line); background: rgba(16,18,32,var(--a)); overflow: hidden; }
+.top { display: flex; align-items: center; gap: 2px; padding: 10px 10px 4px 16px; cursor: move; flex: none; }
+.top h1 { flex: 1; font-size: 13px; font-weight: 600; letter-spacing: .3px; }
+.top .sub { font-size: 12px; color: var(--muted); margin-right: 6px; }
+.ib { background: none; border: 0; color: var(--muted); width: 28px; height: 28px; border-radius: 8px; cursor: pointer; display: grid; place-items: center; }
+.ib:hover { background: var(--chip-hover); color: #fff; }
+.ib svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.field { width: 100%; background: var(--chip); border: 1px solid var(--line); color: var(--fg); padding: 9px 12px; border-radius: 12px; font: inherit; outline: none; user-select: text; }
+.field::placeholder { color: var(--muted); }
+.field:focus { border-color: var(--accent); }
+.btn { background: var(--accent); color: var(--ink); border: 0; font: inherit; font-weight: 600; padding: 0 14px; border-radius: 12px; cursor: pointer; }
+.btn.ghost { background: var(--chip); color: var(--fg); font-weight: 400; }
+.btn.ghost:hover { background: var(--chip-hover); }
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,.22); border-radius: 4px; }
+::-webkit-scrollbar-track { background: transparent; }

@@ -34,7 +34,7 @@ Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.
 
 ### Widget desktop
 
-Buka tab **Widget**: setiap widget punya kartu dengan preview. Nyalakan atau matikan dengan saklarnya; posisi widget diingat. Bawaan: To-do, Catatan cepat, dan Pomodoro (kaca).
+Buka tab **Widget**: setiap widget punya kartu dengan preview. Nyalakan atau matikan dengan saklarnya; posisi widget diingat. Bawaan: To-do, Catatan cepat, dan Pomodoro, semuanya berlatar kaca.
 
 **Menambah widget sendiri:** klik **Tambah widget** (pilih satu file `.html`) atau **Dari folder** (folder berisi `index.html`, aset lain, dan `preview.png` opsional). Widget disalin ke `%APPDATA%\Featherpaper\widgets\user` sehingga tidak hilang saat update. Widget buatan sendiri bisa dihapus dari kartunya. Tombol **Buka folder widget** membuka folder itu. Untuk satu file `.html`, gambar preview opsional adalah file `.png` dengan nama sama di sampingnya.
 
@@ -47,11 +47,13 @@ Tanda di dalam file widget (tag `<meta>` di `<head>`):
 | `fp-size` | Ukuran jendela, misalnya `320x400` |
 | `fp-glass` | Isi `1` untuk jendela kaca (latar transparan dengan blur) |
 
-Halaman widget bisa memanggil `window.chrome.webview.postMessage("drag")` (geser jendela) dan `"close"` (tutup). Untuk timer, kirim `"alarm|<epoch_ms>|<bunyi 0/1>|<notifikasi 0/1>|<judul>|<teks>"` supaya bunyi dan notifikasi muncul dari proses widget walau tampilannya sedang berhenti; `"alarm|clear"` membatalkan.
+Halaman widget bisa memanggil `window.chrome.webview.postMessage("drag")` (geser jendela) dan `"close"` (tutup). Untuk timer, kirim `"alarm|<epoch_ms>|<bunyi 0..5>|<notifikasi 0/1>|<ulang 1..10>|<judul>|<teks>"` supaya bunyi (0 = mati; 1 info, 2 peringatan, 3 kesalahan, 4 tanya, 5 standar) dan notifikasi muncul dari proses widget walau tampilannya sedang berhenti; `"alarm|clear"` membatalkan.
+
+Widget bawaan memakai `fp-glass.css` dan `fp-glass.js` (gaya kaca, geser, tutup, kegelapan kaca). Widget buatan sendiri boleh menyalin kedua berkas itu ke foldernya dan memakainya dengan `<link rel="stylesheet" href="fp-glass.css">` dan `<script src="fp-glass.js"></script>` (gunakan "Dari folder").
 
 - **Kaca:** blur Windows bisa dimatikan di Pengaturan (menghemat GPU).
 - **Tertutup fullscreen:** kalau game fullscreen/borderless/exclusive menutupi monitor tempat widget berada, tampilan widget dimatikan sampai kamu kembali ke desktop.
-- **Pomodoro:** waktu dihitung dari jam selesai yang pasti, jadi tetap akurat walau widget tertutup. Di game exclusive fullscreen notifikasi bisa tertahan sampai kamu keluar dari game, tapi bunyi tetap terdengar.
+- **Pomodoro:** tampilan ringkas; roda gigi membuka pengaturan solid dengan empat tab (Waktu, Tampilan, Suara, Perilaku): penggaris geser untuk memilih menit, paket waktu siap pakai, memilih elemen yang tampil, gaya progres, ukuran dan font angka, warna aksen, kegelapan kaca, pilihan nada dan jumlah ulang, serta mulai otomatis. Waktu dihitung dari jam selesai yang pasti, jadi tetap akurat walau widget tertutup. Di game exclusive fullscreen notifikasi bisa tertahan sampai kamu keluar dari game, tapi bunyi tetap terdengar.
 
 ### Font (opsional)
 

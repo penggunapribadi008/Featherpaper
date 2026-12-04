@@ -345,16 +345,40 @@ fn safe_widget_name(s: &str) -> String {
     if out.is_empty() {
         out = "widget".into();
     }
-    if BUILTIN_WIDGETS.contains(&out.as_str()) {
-        out.push_str("-user");
-    }
     out
+}
+
+/// Salinan widget bawaan di folder pengguna (hasil impor lama: "<nama>-user", atau nama yang sama).
+fn is_builtin_duplicate(name: &str) -> bool {
+    BUILTIN_WIDGETS.iter().any(|b| name == *b || name == format!("{b}-user"))
+}
+
+/// Hapus berkas widget buatan pengguna (hanya di dalam folder widget pengguna).
+fn delete_user_widget_files(info: &WidgetInfo) {
+    let root = user_widgets_dir();
+    if !info.html.starts_with(&root) {
+        return;
+    }
+    let is_index = info.html.file_name().map_or(false, |f| f == "index.html");
+    if is_index {
+        if let Some(dir) = info.html.parent() {
+            if dir != root.as_path() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    } else {
+        let _ = std::fs::remove_file(&info.html);
+        let _ = std::fs::remove_file(info.html.with_extension("png"));
+    }
 }
 
 /// Salin satu file .html (dan .png di sampingnya sebagai preview) ke folder widget pengguna.
 fn import_widget_html(src: &Path) -> Result<String, String> {
     let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let name = safe_widget_name(&stem);
+    if BUILTIN_WIDGETS.contains(&name.as_str()) {
+        return Err("Nama itu dipakai widget bawaan, jadi tidak perlu ditambahkan lagi. Ganti nama berkasnya kalau ini widget lain.".into());
+    }
     let dir = user_widgets_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Gagal membuat folder widget: {e}"))?;
     std::fs::copy(src, dir.join(format!("{name}.html"))).map_err(|e| format!("Gagal menyalin widget: {e}"))?;
@@ -386,6 +410,9 @@ fn import_widget_folder(src: &Path) -> Result<String, String> {
     }
     let raw = src.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let name = safe_widget_name(&raw);
+    if BUILTIN_WIDGETS.contains(&name.as_str()) {
+        return Err("Nama folder itu dipakai widget bawaan. Ganti nama foldernya dulu.".into());
+    }
     let dst = user_widgets_dir().join(&name);
     copy_dir_all(src, &dst).map_err(|e| format!("Gagal menyalin folder widget: {e}"))?;
     Ok(name)
@@ -2552,6 +2579,22 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn rescan_widgets(&mut self) {
+        // Salinan widget bawaan (mis. hasil "Tambah widget" sebelum widget bawaan terpasang) dibersihkan otomatis.
+        let mut cleaned = 0;
+        for w in scan_widgets() {
+            if w.user && is_builtin_duplicate(&w.name) {
+                if !BUILTIN_WIDGETS.contains(&w.name.as_str()) {
+                    stop_widget(w.name.clone());
+                    set_widget_on(&mut self.cfg, &w.name, false);
+                }
+                delete_user_widget_files(&w);
+                cleaned += 1;
+            }
+        }
+        if cleaned > 0 {
+            self.save();
+            self.say("Salinan widget bawaan yang dobel sudah dibersihkan.".to_string());
+        }
         self.widgets = scan_widgets();
         self.widgets_scanned = true;
         self.widget_thumbs.clear();
@@ -2604,20 +2647,7 @@ impl App {
         stop_widget(name.to_string());
         set_widget_on(&mut self.cfg, name, false);
         self.save();
-        let root = user_widgets_dir();
-        if info.html.starts_with(&root) {
-            let is_index = info.html.file_name().map_or(false, |f| f == "index.html");
-            if is_index {
-                if let Some(dir) = info.html.parent() {
-                    if dir != root.as_path() {
-                        let _ = std::fs::remove_dir_all(dir);
-                    }
-                }
-            } else {
-                let _ = std::fs::remove_file(&info.html);
-                let _ = std::fs::remove_file(info.html.with_extension("png"));
-            }
-        }
+        delete_user_widget_files(&info);
         self.rescan_widgets();
     }
 

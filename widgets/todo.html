@@ -3,57 +3,47 @@
 <head>
 <meta charset="utf-8">
 <meta name="fp-title" content="To-do">
-<meta name="fp-desc" content="Daftar tugas di desktop. Geser lewat bagian atasnya.">
-<meta name="fp-size" content="340x480">
+<meta name="fp-desc" content="Daftar tugas berlatar kaca di desktop. Geser lewat bagian atasnya.">
+<meta name="fp-size" content="320x440">
+<meta name="fp-glass" content="1">
 <title>To-do</title>
+<link rel="stylesheet" href="fp-glass.css">
 <style>
-  :root { --bg:#17090d; --card:#241218; --line:#3a1f27; --text:#f6e9ea; --muted:#a88a90; --coral:#ea4c66; --coral2:#f2647c; }
-  * { box-sizing:border-box; margin:0; padding:0; }
-  html, body { height:100%; background:var(--bg); color:var(--text); font:14px "Segoe UI",sans-serif; overflow:hidden; user-select:none; }
-  .wrap { display:flex; flex-direction:column; height:100%; border:1px solid var(--line); }
-  header { display:flex; align-items:center; gap:8px; padding:12px 14px; cursor:move; background:linear-gradient(135deg,#2c1219,#1b0b10); border-bottom:1px solid var(--line); }
-  header h1 { font-size:14px; font-weight:600; flex:1; letter-spacing:.2px; }
-  header .count { font-size:12px; color:var(--muted); }
-  header button { background:none; border:0; color:var(--muted); font-size:16px; cursor:pointer; width:26px; height:26px; border-radius:6px; }
-  header button:hover { background:#3a1f27; color:var(--text); }
-  .add { display:flex; gap:8px; padding:12px 14px 6px; }
-  .add input { flex:1; background:var(--card); border:1px solid var(--line); color:var(--text); padding:9px 12px; border-radius:10px; font:inherit; outline:none; user-select:text; }
-  .add input:focus { border-color:var(--coral); }
-  .add button { background:linear-gradient(135deg,var(--coral2),var(--coral)); border:0; color:#fff; font-weight:600; padding:0 14px; border-radius:10px; cursor:pointer; }
-  ul { list-style:none; flex:1; overflow-y:auto; padding:6px 14px 8px; }
-  li { display:flex; align-items:center; gap:10px; padding:9px 10px; margin-bottom:6px; background:var(--card); border-radius:10px; }
-  li .box { width:18px; height:18px; border-radius:6px; border:2px solid var(--muted); cursor:pointer; flex:none; display:grid; place-items:center; font-size:12px; color:#fff; }
-  li.done .box { background:var(--coral); border-color:var(--coral); }
-  li.done .box::after { content:"✓"; }
-  li .t { flex:1; word-break:break-word; user-select:text; }
-  li.done .t { color:var(--muted); text-decoration:line-through; }
-  li .del { background:none; border:0; color:var(--muted); cursor:pointer; font-size:15px; opacity:0; }
-  li:hover .del { opacity:1; }
-  li .del:hover { color:var(--coral2); }
-  .empty { text-align:center; color:var(--muted); padding:34px 10px; font-size:13px; }
-  footer { padding:8px 14px 12px; display:flex; justify-content:flex-end; }
-  footer button { background:none; border:0; color:var(--muted); font-size:12px; cursor:pointer; }
-  footer button:hover { color:var(--coral2); }
-  ::-webkit-scrollbar { width:8px; } ::-webkit-scrollbar-thumb { background:#3a1f27; border-radius:4px; }
+  .add { display: flex; gap: 8px; padding: 6px 14px 8px; flex: none; }
+  .add .btn { width: 40px; font-size: 20px; line-height: 1; }
+  ul { list-style: none; flex: 1; overflow-y: auto; padding: 2px 14px 6px; }
+  li { display: flex; align-items: center; gap: 10px; padding: 9px 10px; margin-bottom: 6px; background: var(--chip); border-radius: 12px; }
+  li .box { width: 18px; height: 18px; border-radius: 6px; border: 2px solid var(--muted); cursor: pointer; flex: none; display: grid; place-items: center; font-size: 12px; color: var(--ink); }
+  li.done .box { background: var(--accent); border-color: var(--accent); }
+  li.done .box::after { content: "✓"; font-weight: 700; }
+  li .t { flex: 1; word-break: break-word; user-select: text; }
+  li.done .t { color: var(--muted); text-decoration: line-through; }
+  li .del { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; opacity: 0; width: 22px; height: 22px; border-radius: 6px; }
+  li:hover .del { opacity: 1; }
+  li .del:hover { color: #fff; background: var(--chip-hover); }
+  .empty { text-align: center; color: var(--muted); padding: 40px 10px; font-size: 13px; line-height: 1.6; }
+  footer { padding: 4px 16px 12px; display: flex; justify-content: flex-end; flex: none; }
+  footer button { background: none; border: 0; color: var(--muted); font-size: 12px; cursor: pointer; }
+  footer button:hover { color: #fff; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header id="drag">
-    <h1>To-do</h1><span class="count" id="count"></span>
-    <button id="close" title="Tutup widget">✕</button>
-  </header>
+  <div class="top" id="drag">
+    <h1>To-do</h1><span class="sub" id="count"></span>
+    <button class="ib" id="close" title="Tutup widget"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
   <div class="add">
-    <input id="input" placeholder="Tambah tugas, tekan Enter" maxlength="200" autocomplete="off">
-    <button id="addBtn">+</button>
+    <input class="field" id="input" placeholder="Tambah tugas, tekan Enter" maxlength="200" autocomplete="off">
+    <button class="btn" id="addBtn" title="Tambah">+</button>
   </div>
   <ul id="list"></ul>
   <footer><button id="clear">Hapus yang selesai</button></footer>
 </div>
+<script src="fp-glass.js"></script>
 <script>
   const KEY = "featherpaper.todo.v1";
   let items = [];
-  const post = m => { try { window.chrome.webview.postMessage(m); } catch (e) {} };
 
   function load() { try { items = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { items = []; } }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch (e) {} }
@@ -76,7 +66,7 @@
       ul.appendChild(li);
     });
     const done = items.filter(x => x.done).length;
-    document.getElementById("count").textContent = items.length ? done + "/" + items.length + " selesai" : "";
+    document.getElementById("count").textContent = items.length ? done + "/" + items.length : "";
   }
 
   function add() {
@@ -91,10 +81,7 @@
   document.getElementById("addBtn").onclick = add;
   document.getElementById("input").addEventListener("keydown", e => { if (e.key === "Enter") add(); });
   document.getElementById("clear").onclick = () => { items = items.filter(x => !x.done); save(); render(); };
-  document.getElementById("close").onclick = () => post("close");
-  document.getElementById("drag").addEventListener("mousedown", e => {
-    if (e.button === 0 && !e.target.closest("button")) post("drag");
-  });
+  fp.bind();
   load(); render();
 </script>
 </body>

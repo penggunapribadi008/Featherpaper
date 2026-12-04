@@ -226,3 +226,29 @@ Error dari Annotations run (widget host tidak pernah terbuild sebelumnya, termas
 - Run v0.5.2: tidak ada error kompilasi lagi, tapi langkah widget tetap exit code 101 dan ringkasan kosong. Dugaan kuat: error linker. `SetWindowCompositionAttribute` (undocumented) tidak ada di user32.lib. Sekarang dimuat dinamis lewat `GetModuleHandleW` + `GetProcAddress` (`dll_proc`); `RtlGetVersion` juga dimuat dinamis (tidak lagi `#[link(name="ntdll")]`). Hanya `MessageBeep` yang masih lewat `extern` (ekspor resmi user32).
 - Workflow: filter log kini juga menangkap baris `error:` tanpa awalan file, `LNK####`, `unresolved external`; ringkasan menyertakan 30 baris terakhir log supaya apa pun penyebabnya terlihat.
 - Versi 0.5.3.
+
+
+## Pembaruan 4 Des 2026 (v0.6.0): widget kaca seragam + Pomodoro baru
+**Status:** build widget akhirnya lolos (kartu "Bawaan" tampil, v0.5.3). Versi ini belum dikompilasi/diuji di PC pengguna.
+
+Masukan pengguna: (1) daftar widget dobel, (2) Pomodoro sudah sesuai harapan tapi To-do dan Catatan jendelanya beda, (3) ingin To-do dan Sticky Note tersambung ke Google (Catatan ke Google Keep), (4) Pomodoro lebih ringkas, panel pengaturan jangan transparan, pengaturan lebih lengkap dan bisa memilih elemen yang tampil, cara memilih waktu lebih kreatif.
+
+### Yang dikerjakan
+- **Duplikat (1):** salinan itu berasal dari "Tambah widget" yang dipakai pengguna sebelum widget bawaan terpasang (disimpan sebagai `<nama>-user`). `rescan_widgets` kini membersihkan otomatis nama `<bawaan>` dan `<bawaan>-user` dari folder pengguna (`is_builtin_duplicate`, `delete_user_widget_files`); impor yang namanya sama dengan widget bawaan ditolak dengan pesan (tidak lagi diberi akhiran `-user`).
+- **Seragam (2):** `widgets/fp-glass.css` dan `fp-glass.js` (gaya kaca, geser lewat `#drag`, tutup lewat `#close`, `fp.setTint`). `todo.html` dan `notes.html` ditulis ulang bergaya kaca (meta `fp-glass`, ukuran 320x440 dan 320x360); logika dan kunci localStorage lama tetap (`featherpaper.todo.v1`, `featherpaper.notes.v1`).
+- **Pomodoro (4):** ditulis ulang (300x360). Tampilan utama ringkas; roda mouse di atas angka mengubah durasi saat idle. Panel pengaturan solid (`--panel`), empat tab: Waktu (paket Klasik/Intens/Ringan/52-17, penggaris geser dengan tombol cepat untuk fokus/istirahat/panjang, sesi per siklus), Tampilan (tampil/sembunyi: mode, label, ulang, lewati, titik; gaya progres cincin/batang/tanpa; ukuran dan font angka; 6 warna aksen; kegelapan kaca), Suara (bunyi, 5 nada, jumlah ulang, notifikasi, tes), Perilaku (mulai otomatis istirahat/fokus, reset sesi, reset semua dengan konfirmasi). State di `featherpaper.pomodoro.v2` (v1 dimigrasi).
+- **Host (0.6.0):** protokol alarm baru `alarm|<epoch_ms>|<bunyi 0..5>|<notif 0/1>|<ulang>|<judul>|<teks>` (`beep_code`: 1->0x40, 2->0x30, 3->0x10, 4->0x20, lainnya 0). Format lama (bunyi 0/1 tanpa ulang) tidak kompatibel.
+- Preview PNG dibuat ulang (mockup PIL, bukan tangkapan layar asli).
+- Pengujian: JS ketiga halaman lolos `node --check`; dirender di Chromium headless (tampilan utama, empat tab pengaturan, seret penggaris 25 -> 31 menit, timer jalan) tanpa error JS dari kode widget. Efek kaca/blur dan alarm native tetap hanya bisa diuji di Windows.
+
+### Belum dikerjakan: sinkron Google (3)
+Hanya didiskusikan, belum dibuat. Temuan:
+- **Google Keep tidak punya API publik untuk akun Gmail biasa.** Keep API resmi hanya untuk Google Workspace (butuh admin domain). Jalur tidak resmi (mis. gkeepapi) rapuh dan melanggar ketentuan layanan.
+- **Google Tasks** punya API resmi untuk akun biasa dan cocok untuk To-do (dua arah). Catatan bisa disinkronkan ke Google Tasks juga (judul/isi), atau ke berkas di Google Drive/Docs.
+- Butuh OAuth: pengguna membuat proyek Google Cloud + OAuth client (jenis Desktop), login lewat browser sistem (WebView terpisah ditolak Google), alur loopback + PKCE. Layar persetujuan mode "Testing" membatasi 100 penguji dan token kedaluwarsa tiap 7 hari kecuali aplikasi dipublikasikan (cakupan Tasks tergolong sensitif, perlu verifikasi untuk publik).
+- Implementasi kemungkinan di host Rust (butuh HTTP client baru, mis. ureq/reqwest, dan listener loopback) atau di UI utama; widget meminta sinkron lewat pesan ke host.
+- Menunggu keputusan pengguna: To-do -> Google Tasks, Catatan -> Tasks atau Drive atau tetap lokal.
+
+### Catatan lain
+- Saklar di tab Widget masih mengikuti konfigurasi, bukan proses yang jalan (X pada widget tidak mematikan saklar).
+- `TrySuspend` WebView2 belum dibuat.
