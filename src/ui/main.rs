@@ -231,7 +231,7 @@ fn stop_widget(name: &'static str) {
     });
 }
 
-fn widget_flag(cfg: &mut Config, name: &str) -> &mut bool {
+fn widget_flag<'a>(cfg: &'a mut Config, name: &str) -> &'a mut bool {
     match name {
         "todo" => &mut cfg.widget_todo,
         "notes" => &mut cfg.widget_notes,

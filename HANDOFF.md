@@ -184,3 +184,6 @@ Keputusan pengguna: widget berupa jendela terpisah (bukan satu scene meja); gaya
 - Alarm hanya satu per widget dan hilang kalau proses widget ditutup.
 - Notifikasi di exclusive fullscreen bisa tertahan (Focus Assist/game), bunyi tetap terdengar.
 - Blur memakai API tidak terdokumentasi; di Windows 10 geser widget bisa terasa berat.
+
+### Perbaikan build 0.4.0 (4 Des 2026)
+- Error E0106 di `src/ui/main.rs` (`widget_flag` kurang lifetime) sudah diperbaiki: `fn widget_flag<'a>(cfg: &'a mut Config, name: &str) -> &'a mut bool`. Kalau build `featherpaper-ui` lolos tapi engine atau widget gagal, kirim log errornya.
