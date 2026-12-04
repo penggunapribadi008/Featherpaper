@@ -1,8 +1,9 @@
-// Featherpaper widget host 0.4.0
+// Featherpaper widget host 0.5.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
-//   featherpaper-widget.exe <nama>                      widget desktop (nama: todo | notes | pomodoro)
+//   featherpaper-widget.exe <nama>                      widget desktop (todo | notes | pomodoro, atau widget pengguna di
+//                                                        %APPDATA%\Featherpaper\widgets\user)
 //   featherpaper-widget.exe wallpaper <file.html> <hwnd>  wallpaper HTML: jendela anak dari jendela wall milik
 //                                                        engine (hwnd), dijalankan oleh featherpaper.exe.
 // Widget biasanya dijalankan oleh featherpaper-ui.exe (Pengaturan > Widget).
@@ -497,6 +498,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
+/// Isi atribut content dari <meta name="key" content="...">; None kalau tidak ada.
+fn meta_content(html: &str, key: &str) -> Option<String> {
+    let pat = format!("name=\"{key}\"");
+    let at = html.find(&pat)?;
+    let start = html[..at].rfind("<meta").unwrap_or(0);
+    let end = html[at..].find('>').map(|e| at + e)?;
+    let tag = &html[start..end];
+    let c = tag.find("content=\"")? + "content=\"".len();
+    let rest = &tag[c..];
+    let q = rest.find('"')?;
+    Some(rest[..q].to_string())
+}
+
+/// Ukuran dari <meta name="fp-size" content="320x400"> (piksel 96-DPI), dibatasi 120..1400.
+fn parse_size(t: &str) -> Option<(i32, i32)> {
+    let (w, h) = t.trim().split_once(['x', 'X'])?;
+    let w: i32 = w.trim().parse().ok()?;
+    let h: i32 = h.trim().parse().ok()?;
+    Some((w.clamp(120, 1400), h.clamp(120, 1400)))
+}
+
 /// Ukuran dasar (dalam piksel 96-DPI) dan posisi awal tiap widget.
 fn defaults(name: &str) -> (i32, i32, i32, i32) {
     // (lebar, tinggi, offset kiri dari tepi kanan layar, y)
@@ -518,7 +540,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let p: isize = std::env::args().nth(3).ok_or("hwnd induk tidak diberikan")?.parse()?;
         (h, p)
     } else {
-        (exe_dir.join("widgets").join(format!("{name}.html")), 0)
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err("nama widget tidak valid".into());
+        }
+        // Cari: widget bawaan (widgets\<nama>.html di samping exe), lalu widget pengguna
+        // (%APPDATA%\Featherpaper\widgets\user\<nama>.html atau <nama>\index.html).
+        let user_dir = data_root().join("user");
+        let candidates = [
+            exe_dir.join("widgets").join(format!("{name}.html")),
+            user_dir.join(format!("{name}.html")),
+            user_dir.join(&name).join("index.html"),
+        ];
+        let found = candidates.iter().find(|c| c.exists()).cloned();
+        (found.unwrap_or_else(|| candidates[0].clone()), 0)
     };
     if !html.exists() {
         return Err(format!("file HTML tidak ditemukan: {}", html.display()).into());
@@ -528,10 +562,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         html.to_string_lossy().replace('\\', "/").replace(' ', "%20")
     );
     // Widget kaca: halaman menandai diri dengan <meta name="fp-glass" content="1">.
-    let glass = !wallpaper_mode
-        && std::fs::read_to_string(&html)
-            .map(|t| t.contains("name=\"fp-glass\""))
-            .unwrap_or(false);
+    let html_text = std::fs::read_to_string(&html).unwrap_or_default();
+    let glass = !wallpaper_mode && html_text.contains("name=\"fp-glass\"");
+    let meta_size = meta_content(&html_text, "fp-size").and_then(|t| parse_size(&t));
     let blur = glass && blur_enabled();
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let file_url = if glass {
@@ -591,7 +624,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
         // Ukuran mengikuti skala layar; posisi awal di kanan atas, posisi tersimpan dipakai kalau ada.
         let scale = GetDpiForSystem() as f32 / 96.0;
-        let (bw, bh, off_x, off_y) = defaults(&name);
+        let (mut bw, mut bh, off_x, off_y) = defaults(&name);
+        if let Some((mw, mh)) = meta_size {
+            bw = mw;
+            bh = mh;
+        }
         let (ww, wh) = ((bw as f32 * scale) as i32, (bh as f32 * scale) as i32);
         let sw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let sh = GetSystemMetrics(SM_CYVIRTUALSCREEN);

@@ -187,3 +187,22 @@ Keputusan pengguna: widget berupa jendela terpisah (bukan satu scene meja); gaya
 
 ### Perbaikan build 0.4.0 (4 Des 2026)
 - Error E0106 di `src/ui/main.rs` (`widget_flag` kurang lifetime) sudah diperbaiki: `fn widget_flag<'a>(cfg: &'a mut Config, name: &str) -> &'a mut bool`. Kalau build `featherpaper-ui` lolos tapi engine atau widget gagal, kirim log errornya.
+
+
+## Pembaruan 4 Des 2026 (v0.5.0): tab Widget (seperti Studio)
+**Belum dikompilasi/diuji.** Permintaan pengguna: widget punya halaman sendiri seperti Studio, ada preview, dan pengguna bisa menambah widget sendiri. Pilihan preview: gambar statis dulu (disarankan Claude, disetujui "saran mu aja"); preview otomatis (host memotret dirinya lewat WebView2 CapturePreview) ditunda.
+
+### Yang dikerjakan
+- `src/ui/main.rs`: `Page::Widgets` + tab "Widget" di bilah atas. `widgets_page` menampilkan kartu (preview, judul, deskripsi, saklar; "Hapus" untuk widget buatan pengguna, "Bawaan" untuk bawaan) dan tombol "Tambah widget" (pilih .html), "Dari folder" (folder dengan index.html), "Buka folder widget". Daftar dibaca ulang tiap tab dibuka (`scan_widgets`). Bawaan dibaca dari `widgets\` di samping exe; milik pengguna dari `%APPDATA%\Featherpaper\widgets\user` (`user\<nama>.html` atau `user\<nama>\index.html`). Judul/deskripsi dari meta `fp-title`/`fp-desc`; preview dari `<nama>.png` (atau `preview.png` di folder).
+- Aktif/mati: `widget_todo/notes/pomodoro` untuk bawaan, `widgets_on: Vec<String>` untuk buatan pengguna (`widget_is_on`/`set_widget_on`). `--autostart` menjalankan semuanya. `stop_widget` sekarang menerima `String`. Pengaturan > Widget kini hanya berisi saklar "Blur pada widget kaca".
+- `src/widget/main.rs` (0.5.0): mencari file widget di folder bawaan lalu folder pengguna; nama widget yang memuat `/`, `\`, atau `..` ditolak; ukuran jendela dari meta `fp-size` (120..1400 px).
+- `widgets/*.png` (baru): preview statis To-do, Catatan, Pomodoro (dibuat dengan PIL, bukan tangkapan layar asli). `widgets/*.html` diberi meta `fp-title`, `fp-desc`, `fp-size`.
+- `.github/workflows/release.yml`: `cp widgets/* stage/widgets/` (supaya png ikut).
+- `Cargo.toml` 0.5.0; README bagian Widget diganti dengan format widget buatan pengguna.
+
+### Belum dikerjakan / perlu dicek
+- **Widget host (`featherpaper-widget.exe`) belum terbukti ikut terbuild**: pengguna melaporkan exe-nya tidak ditemukan setelah v0.4.0. Menunggu log langkah "Build widget (opsional)" di GitHub Actions untuk memperbaiki error kompilasi.
+- Status saklar mengikuti konfigurasi, bukan proses yang benar-benar jalan; kalau widget ditutup lewat tombol X-nya, saklar tetap menyala (belum disinkronkan).
+- Widget buatan pengguna satu file tidak bisa memuat aset lain (pakai "Dari folder").
+- Preview otomatis (potret dari host) belum ada.
+- Seret-lepas file .html ke jendela masih menambah ke Library wallpaper, bukan ke Widget.

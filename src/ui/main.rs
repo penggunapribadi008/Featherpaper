@@ -86,6 +86,8 @@ struct Config {
     widget_notes: bool,
     /// Widget Pomodoro (kaca).
     widget_pomodoro: bool,
+    /// Widget buatan pengguna yang diaktifkan (nama folder/berkas di widgets\user).
+    widgets_on: Vec<String>,
     /// Matikan efek blur pada widget kaca (blur menambah beban GPU). Default: blur menyala.
     glass_no_blur: bool,
     /// Pause saat layar mati / monitor sleep.
@@ -210,7 +212,7 @@ fn start_widget(name: &str) -> Result<(), String> {
 }
 
 /// Tutup widget: minta berhenti dengan rapi dulu, paksa kalau tidak mau. Jalan di thread terpisah.
-fn stop_widget(name: &'static str) {
+fn stop_widget(name: String) {
     std::thread::spawn(move || {
         let filter = format!("WINDOWTITLE eq FeatherpaperWidget-{name}");
         let run = |force: bool| {
@@ -231,12 +233,179 @@ fn stop_widget(name: &'static str) {
     });
 }
 
-fn widget_flag<'a>(cfg: &'a mut Config, name: &str) -> &'a mut bool {
+const BUILTIN_WIDGETS: [&str; 3] = ["todo", "notes", "pomodoro"];
+
+fn widget_is_on(cfg: &Config, name: &str) -> bool {
     match name {
-        "todo" => &mut cfg.widget_todo,
-        "notes" => &mut cfg.widget_notes,
-        _ => &mut cfg.widget_pomodoro,
+        "todo" => cfg.widget_todo,
+        "notes" => cfg.widget_notes,
+        "pomodoro" => cfg.widget_pomodoro,
+        _ => cfg.widgets_on.iter().any(|n| n == name),
     }
+}
+
+fn set_widget_on(cfg: &mut Config, name: &str, on: bool) {
+    match name {
+        "todo" => cfg.widget_todo = on,
+        "notes" => cfg.widget_notes = on,
+        "pomodoro" => cfg.widget_pomodoro = on,
+        _ => {
+            cfg.widgets_on.retain(|n| n != name);
+            if on {
+                cfg.widgets_on.push(name.to_string());
+            }
+        }
+    }
+}
+
+/// Folder widget buatan pengguna: %APPDATA%\Featherpaper\widgets\user (tidak hilang saat update).
+fn user_widgets_dir() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Featherpaper").join("widgets").join("user")
+}
+
+/// Isi atribut content dari <meta name="key" content="...">; None kalau tidak ada.
+fn meta_content(html: &str, key: &str) -> Option<String> {
+    let pat = format!("name=\"{key}\"");
+    let at = html.find(&pat)?;
+    let start = html[..at].rfind("<meta").unwrap_or(0);
+    let end = html[at..].find('>').map(|e| at + e)?;
+    let tag = &html[start..end];
+    let c = tag.find("content=\"")? + "content=\"".len();
+    let rest = &tag[c..];
+    let q = rest.find('"')?;
+    Some(rest[..q].to_string())
+}
+
+#[derive(Clone)]
+struct WidgetInfo {
+    name: String,
+    title: String,
+    desc: String,
+    preview: Option<PathBuf>,
+    /// Buatan pengguna (bisa dihapus) atau bawaan.
+    user: bool,
+    /// File HTML yang dibuka (index.html untuk widget berbentuk folder).
+    html: PathBuf,
+}
+
+fn widget_info(name: &str, html: &Path, user: bool) -> WidgetInfo {
+    let text = std::fs::read_to_string(html).unwrap_or_default();
+    let title = meta_content(&text, "fp-title").unwrap_or_else(|| name.to_string());
+    let desc = meta_content(&text, "fp-desc").unwrap_or_default();
+    let png = html.with_extension("png");
+    let preview = if png.exists() { Some(png) } else { None };
+    WidgetInfo { name: name.to_string(), title, desc, preview, user, html: html.to_path_buf() }
+}
+
+/// Baca daftar widget: yang bawaan (folder widgets di samping exe) lalu milik pengguna.
+fn scan_widgets() -> Vec<WidgetInfo> {
+    let mut out: Vec<WidgetInfo> = Vec::new();
+    for name in BUILTIN_WIDGETS {
+        let html = exe_dir().join("widgets").join(format!("{name}.html"));
+        if html.exists() {
+            out.push(widget_info(name, &html, false));
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(user_widgets_dir()) {
+        let mut found: Vec<WidgetInfo> = Vec::new();
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                let idx = path.join("index.html");
+                if idx.exists() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let mut info = widget_info(&name, &idx, true);
+                    let pv = path.join("preview.png");
+                    if pv.exists() {
+                        info.preview = Some(pv);
+                    }
+                    found.push(info);
+                }
+            } else if path.extension().map_or(false, |x| x.eq_ignore_ascii_case("html")) {
+                let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                if !name.is_empty() {
+                    found.push(widget_info(&name, &path, true));
+                }
+            }
+        }
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        out.extend(found);
+    }
+    out
+}
+
+/// Nama aman untuk nama berkas/folder dan judul jendela: huruf kecil, angka, - dan _.
+fn safe_widget_name(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        out = "widget".into();
+    }
+    if BUILTIN_WIDGETS.contains(&out.as_str()) {
+        out.push_str("-user");
+    }
+    out
+}
+
+/// Salin satu file .html (dan .png di sampingnya sebagai preview) ke folder widget pengguna.
+fn import_widget_html(src: &Path) -> Result<String, String> {
+    let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = safe_widget_name(&stem);
+    let dir = user_widgets_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Gagal membuat folder widget: {e}"))?;
+    std::fs::copy(src, dir.join(format!("{name}.html"))).map_err(|e| format!("Gagal menyalin widget: {e}"))?;
+    let png = src.with_extension("png");
+    if png.exists() {
+        let _ = std::fs::copy(&png, dir.join(format!("{name}.png")));
+    }
+    Ok(name)
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let to = dst.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir_all(&e.path(), &to)?;
+        } else {
+            std::fs::copy(e.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Salin satu folder widget (harus punya index.html; preview.png opsional) ke folder widget pengguna.
+fn import_widget_folder(src: &Path) -> Result<String, String> {
+    if !src.join("index.html").exists() {
+        return Err("Folder itu tidak punya index.html.".into());
+    }
+    let raw = src.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = safe_widget_name(&raw);
+    let dst = user_widgets_dir().join(&name);
+    copy_dir_all(src, &dst).map_err(|e| format!("Gagal menyalin folder widget: {e}"))?;
+    Ok(name)
+}
+
+/// Potong teks dengan "…" supaya muat dalam lebar tertentu.
+fn fit_text(p: &egui::Painter, s: &str, font: FontId, max_w: f32) -> String {
+    if text_w(p, s, font.clone()) <= max_w {
+        return s.to_string();
+    }
+    let mut chars: Vec<char> = s.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let mut t: String = chars.iter().collect();
+        t.push('…');
+        if text_w(p, &t, font.clone()) <= max_w {
+            return t;
+        }
+    }
+    "…".to_string()
 }
 
 fn engine_running() -> bool {
@@ -1324,6 +1493,7 @@ fn setting_row_slider(ui: &mut egui::Ui, title: &str, desc: &str, val: &mut u32,
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Library,
+    Widgets,
     Settings,
 }
 
@@ -1378,6 +1548,10 @@ struct App {
     pv_start: Instant,
     /// File yang sedang disalin ke folder library (path asli).
     importing: HashSet<String>,
+    /// Daftar widget (bawaan + buatan pengguna) dan preview-nya.
+    widgets: Vec<WidgetInfo>,
+    widget_thumbs: HashMap<String, Thumb>,
+    widgets_scanned: bool,
 }
 
 fn decode_icon() -> (Vec<u8>, usize, usize) {
@@ -1492,6 +1666,9 @@ impl App {
             pv_frames: Vec::new(),
             pv_start: Instant::now(),
             importing: HashSet::new(),
+            widgets: Vec::new(),
+            widget_thumbs: HashMap::new(),
+            widgets_scanned: false,
         };
         app.migrate();
         app
@@ -1845,7 +2022,7 @@ impl App {
         p.text(pos2(bar.left() + 50.0, bar.center().y), Align2::LEFT_CENTER, "Featherpaper", fb(14.0), TEXT);
 
         // Tengah: tab Studio | Pengaturan (aktif = isi tinta, teks krem).
-        let tabs = [(Page::Library, "Studio"), (Page::Settings, "Pengaturan")];
+        let tabs = [(Page::Library, "Studio"), (Page::Widgets, "Widget"), (Page::Settings, "Pengaturan")];
         let tws: Vec<f32> = tabs.iter().map(|(_, l)| text_w(&p, l, fb(13.5)) + 40.0).collect();
         let total: f32 = tws.iter().sum::<f32>() + 4.0;
         let tray = Rect::from_center_size(bar.center(), vec2(total + 8.0, 38.0));
@@ -1870,6 +2047,9 @@ impl App {
             );
             focus_ring(&p, &resp, 15.0);
             if resp.clicked() {
+                if *page == Page::Widgets && self.page != Page::Widgets {
+                    self.widgets_scanned = false; // daftar dibaca ulang tiap halaman dibuka
+                }
                 self.page = *page;
             }
             tx += tws[i] + 4.0;
@@ -2367,13 +2547,235 @@ impl App {
     // Halaman Pengaturan
     // -----------------------------------------------------------------------
 
+    // -----------------------------------------------------------------------
+    // Halaman Widget
+    // -----------------------------------------------------------------------
+
+    fn rescan_widgets(&mut self) {
+        self.widgets = scan_widgets();
+        self.widgets_scanned = true;
+        self.widget_thumbs.clear();
+        for w in &self.widgets {
+            let Some(pv) = &w.preview else { continue };
+            let Ok(bytes) = std::fs::read(pv) else { continue };
+            let Ok(img) = image::load_from_memory(&bytes) else { continue };
+            let img = img.to_rgba8();
+            let (iw, ih) = (img.width() as usize, img.height() as usize);
+            let tex = self.ctx.load_texture(
+                format!("wg-{}", w.name),
+                egui::ColorImage::from_rgba_unmultiplied([iw, ih], img.as_raw()),
+                egui::TextureOptions::LINEAR,
+            );
+            self.widget_thumbs.insert(w.name.clone(), (tex, iw as f32, ih as f32));
+        }
+    }
+
+    fn import_widget_file(&mut self) {
+        let Some(file) = rfd::FileDialog::new().add_filter("Widget (HTML)", &["html", "htm"]).pick_file() else {
+            return;
+        };
+        match import_widget_html(&file) {
+            Ok(name) => {
+                self.rescan_widgets();
+                self.say(format!("Widget \"{name}\" ditambahkan. Nyalakan dengan saklarnya."));
+            }
+            Err(e) => self.say(e),
+        }
+    }
+
+    fn import_widget_dir(&mut self) {
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        match import_widget_folder(&dir) {
+            Ok(name) => {
+                self.rescan_widgets();
+                self.say(format!("Widget \"{name}\" ditambahkan. Nyalakan dengan saklarnya."));
+            }
+            Err(e) => self.say(e),
+        }
+    }
+
+    /// Hapus widget buatan pengguna (hanya di dalam folder widget pengguna).
+    fn remove_widget(&mut self, name: &str) {
+        let Some(info) = self.widgets.iter().find(|w| w.name == name && w.user).cloned() else {
+            return;
+        };
+        stop_widget(name.to_string());
+        set_widget_on(&mut self.cfg, name, false);
+        self.save();
+        let root = user_widgets_dir();
+        if info.html.starts_with(&root) {
+            let is_index = info.html.file_name().map_or(false, |f| f == "index.html");
+            if is_index {
+                if let Some(dir) = info.html.parent() {
+                    if dir != root.as_path() {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                }
+            } else {
+                let _ = std::fs::remove_file(&info.html);
+                let _ = std::fs::remove_file(info.html.with_extension("png"));
+            }
+        }
+        self.rescan_widgets();
+    }
+
+    fn widgets_page(&mut self, ui: &mut egui::Ui) {
+        if !self.widgets_scanned {
+            self.rescan_widgets();
+        }
+        self.page_header(ui, Ic::Grid, "Widget", "Pasang widget ke desktop. Nyalakan dengan saklar di kartunya.", false);
+        ui.add_space(6.0);
+
+        let p = ui.painter().clone();
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+        let w1 = btn_w(&p, "Tambah widget", true, 20.0);
+        let r1 = Rect::from_min_size(row.min, vec2(w1, 40.0));
+        let w2 = btn_w(&p, "Dari folder", false, 20.0);
+        let r2 = Rect::from_min_size(pos2(r1.right() + 10.0, row.top()), vec2(w2, 40.0));
+        let w3 = btn_w(&p, "Buka folder widget", false, 20.0);
+        let r3 = Rect::from_min_size(pos2(r2.right() + 10.0, row.top()), vec2(w3, 40.0));
+        let add_file = gradient_button_at(ui, r1, Id::new("wg_add"), "Tambah widget", Some(Ic::Plus)).clicked();
+        let add_dir = ghost_button_at(ui, r2, Id::new("wg_add_dir"), "Dari folder", None).clicked();
+        let open_dir = ghost_button_at(ui, r3, Id::new("wg_open_dir"), "Buka folder widget", None).clicked();
+        ui.add_space(16.0);
+
+        if add_file {
+            self.import_widget_file();
+        }
+        if add_dir {
+            self.import_widget_dir();
+        }
+        if open_dir {
+            let dir = user_widgets_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = Command::new("explorer").arg(&dir).spawn();
+        }
+
+        if self.widgets.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("Belum ada widget. Klik Tambah widget untuk memasang.").color(MUTED));
+            });
+            return;
+        }
+
+        let items = self.widgets.clone();
+        let on: Vec<bool> = items.iter().map(|w| widget_is_on(&self.cfg, &w.name)).collect();
+        let mut toggle: Option<(String, bool)> = None;
+        let mut remove: Option<String> = None;
+        let thumbs = &self.widget_thumbs;
+        let ptr = ui.input(|i| i.pointer.hover_pos());
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let avail_w = ui.available_width() - 4.0;
+            let gap = 22.0;
+            let cols = (((avail_w + gap) / (250.0 + gap)).floor() as usize).max(1);
+            let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+            let pad = 10.0;
+            let img_w = card_w - pad * 2.0;
+            let img_h = (img_w * 0.75).round();
+            let info_h = 96.0;
+            let card_h = pad + img_h + info_h;
+            let rows = (items.len() + cols - 1) / cols;
+            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 40.0), Sense::hover());
+            let p = ui.painter().clone();
+            let rad = 14.0;
+
+            for (k, w) in items.iter().enumerate() {
+                let (r, c) = (k / cols, k % cols);
+                let min = area.min + vec2(c as f32 * (card_w + gap), r as f32 * (card_h + gap));
+                let rect = Rect::from_min_size(min, vec2(card_w, card_h));
+                let hov = ptr.map_or(false, |q| rect.contains(q));
+
+                for (g, al) in [(7.0_f32, 6_u8), (4.0, 9), (1.5, 14)] {
+                    p.rect_filled(rect.expand(g).translate(vec2(0.0, 3.0)), rad + g, a(TEXT, al));
+                }
+                p.rect_filled(rect, rad, CARD);
+                let border = if on[k] {
+                    Stroke::new(2.0_f32, CORAL)
+                } else if hov {
+                    Stroke::new(1.5_f32, BLUSH)
+                } else {
+                    Stroke::new(1.0_f32, RULE)
+                };
+                p.rect_stroke(rect, rad, border);
+
+                // Preview (gambar statis); tanpa gambar = placeholder.
+                let img = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(img_w, img_h));
+                p.rect_filled(img, 10.0, CHIP);
+                if let Some((tex, tw, th)) = thumbs.get(&w.name) {
+                    let sc = (img.width() / *tw).min(img.height() / *th);
+                    let dr = Rect::from_center_size(img.center(), vec2(*tw * sc, *th * sc));
+                    p.image(tex.id(), dr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    draw_icon(&p, img.center() - vec2(0.0, 10.0), 30.0, Ic::Grid, SUBTLE);
+                    p.text(img.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Tanpa preview", f(12.0), SUBTLE);
+                }
+
+                // Judul dan deskripsi.
+                let tx = rect.left() + pad + 2.0;
+                let max_w = card_w - pad * 2.0 - 4.0;
+                let ty = img.bottom() + 12.0;
+                let title = fit_text(&p, &w.title, fb(14.5), max_w);
+                p.text(pos2(tx, ty), Align2::LEFT_TOP, title, fb(14.5), TEXT);
+                let desc = fit_text(&p, &w.desc, f(12.0), max_w);
+                p.text(pos2(tx, ty + 22.0), Align2::LEFT_TOP, desc, f(12.0), MUTED);
+                if !w.desc.is_empty() {
+                    let tip_r = Rect::from_min_size(pos2(rect.left(), ty), vec2(card_w, 40.0));
+                    let tip = ui.interact(tip_r, Id::new(("wg_tip", w.name.as_str())), Sense::hover());
+                    tip.on_hover_text(w.desc.clone());
+                }
+
+                // Baris bawah: label/hapus di kiri, saklar di kanan.
+                let cy = rect.bottom() - 26.0;
+                let tr = Rect::from_center_size(pos2(rect.right() - pad - 23.0, cy), vec2(46.0, 26.0));
+                let mut v = on[k];
+                if toggle_at(ui, tr, Id::new(("wg_toggle", w.name.as_str())), &mut v) {
+                    toggle = Some((w.name.clone(), v));
+                }
+                if w.user {
+                    let hr = Rect::from_min_size(pos2(tx - 4.0, cy - 12.0), vec2(60.0, 24.0));
+                    let hresp = ui.interact(hr, Id::new(("wg_del", w.name.as_str())), Sense::click());
+                    hand(ui, &hresp);
+                    let col = if hresp.hovered() { DANGER } else { MUTED };
+                    p.text(hr.center(), Align2::CENTER_CENTER, "Hapus", f(12.5), col);
+                    if hresp.clicked() {
+                        remove = Some(w.name.clone());
+                    }
+                } else {
+                    p.text(pos2(tx, cy), Align2::LEFT_CENTER, "Bawaan", f(12.0), SUBTLE);
+                }
+            }
+        });
+
+        if let Some((name, turn_on)) = toggle {
+            if turn_on {
+                match start_widget(&name) {
+                    Ok(()) => {
+                        set_widget_on(&mut self.cfg, &name, true);
+                        self.save();
+                    }
+                    Err(e) => self.say(e),
+                }
+            } else {
+                stop_widget(name.clone());
+                set_widget_on(&mut self.cfg, &name, false);
+                self.save();
+            }
+        }
+        if let Some(name) = remove {
+            self.remove_widget(&name);
+        }
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         self.page_header(ui, Ic::Gear, "Pengaturan", "Atur cara wallpaper tampil dan seberapa hemat ia berjalan.", false);
         ui.add_space(4.0);
         let mut changed = false;
         let mut engine_changed = false;
         let mut autostart_err: Option<String> = None;
-        let mut widget_toggle: Option<(&'static str, bool)> = None;
         let mut vol_finished = false;
         let cfg = &mut self.cfg;
 
@@ -2432,20 +2834,8 @@ impl App {
                 }
             });
             group(ui, "Widget", |ui| {
-                let mut todo = cfg.widget_todo;
-                if setting_row(ui, "To-do", "Daftar tugas di desktop. Geser lewat bagian atasnya.", &mut todo, true) {
-                    widget_toggle = Some(("todo", todo));
-                }
-                let mut notes = cfg.widget_notes;
-                if setting_row(ui, "Catatan cepat", "Kotak catatan di desktop, tersimpan otomatis.", &mut notes, false) {
-                    widget_toggle = Some(("notes", notes));
-                }
-                let mut pomo = cfg.widget_pomodoro;
-                if setting_row(ui, "Pomodoro (kaca)", "Timer fokus dan istirahat. Tetap jalan dan berbunyi walau tertutup game fullscreen.", &mut pomo, false) {
-                    widget_toggle = Some(("pomodoro", pomo));
-                }
                 let mut blur = !cfg.glass_no_blur;
-                if setting_row(ui, "Blur pada widget kaca", "Matikan untuk menghemat GPU. Berlaku saat widget dijalankan ulang.", &mut blur, false) {
+                if setting_row(ui, "Blur pada widget kaca", "Matikan untuk menghemat GPU. Berlaku saat widget dijalankan ulang. Pilih dan nyalakan widget di tab Widget.", &mut blur, true) {
                     cfg.glass_no_blur = !blur;
                     changed = true;
                 }
@@ -2453,21 +2843,6 @@ impl App {
             ui.add_space(24.0);
         });
 
-        if let Some((name, on)) = widget_toggle {
-            if on {
-                match start_widget(name) {
-                    Ok(()) => {
-                        *widget_flag(&mut self.cfg, name) = true;
-                        changed = true;
-                    }
-                    Err(e) => self.say(e),
-                }
-            } else {
-                stop_widget(name);
-                *widget_flag(&mut self.cfg, name) = false;
-                changed = true;
-            }
-        }
         if let Some(e) = autostart_err {
             self.say(e);
         }
@@ -2545,6 +2920,7 @@ impl eframe::App for App {
             .frame(egui::Frame::none().inner_margin(egui::Margin { left: 36.0, right: 36.0, top: 8.0, bottom: 0.0 }))
             .show(ctx, |ui| match self.page {
                 Page::Library => self.library_page(ui),
+                Page::Widgets => self.widgets_page(ui),
                 Page::Settings => self.settings_page(ui),
             });
     }
@@ -2555,14 +2931,13 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--autostart") {
         let cfg = load_config();
         let _ = start_engine(&cfg, list_monitors().len());
-        if cfg.widget_todo {
-            let _ = start_widget("todo");
+        for n in BUILTIN_WIDGETS {
+            if widget_is_on(&cfg, n) {
+                let _ = start_widget(n);
+            }
         }
-        if cfg.widget_notes {
-            let _ = start_widget("notes");
-        }
-        if cfg.widget_pomodoro {
-            let _ = start_widget("pomodoro");
+        for n in cfg.widgets_on.clone() {
+            let _ = start_widget(&n);
         }
         return Ok(());
     }

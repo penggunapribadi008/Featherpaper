@@ -34,11 +34,24 @@ Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.
 
 ### Widget desktop
 
-Aktifkan di **Pengaturan > Widget**: To-do, Catatan cepat, dan **Pomodoro (kaca)**. Widget berupa jendela kecil yang bisa digeser lewat bagian atasnya; posisinya diingat.
+Buka tab **Widget**: setiap widget punya kartu dengan preview. Nyalakan atau matikan dengan saklarnya; posisi widget diingat. Bawaan: To-do, Catatan cepat, dan Pomodoro (kaca).
 
-- **Kaca:** widget bertanda `<meta name="fp-glass" content="1">` memakai latar transparan dengan blur Windows. Blur bisa dimatikan di Pengaturan (menghemat GPU); tingkat kegelapan kaca diatur di pengaturan widgetnya sendiri (ikon roda gigi).
+**Menambah widget sendiri:** klik **Tambah widget** (pilih satu file `.html`) atau **Dari folder** (folder berisi `index.html`, aset lain, dan `preview.png` opsional). Widget disalin ke `%APPDATA%\Featherpaper\widgets\user` sehingga tidak hilang saat update. Widget buatan sendiri bisa dihapus dari kartunya. Tombol **Buka folder widget** membuka folder itu. Untuk satu file `.html`, gambar preview opsional adalah file `.png` dengan nama sama di sampingnya.
+
+Tanda di dalam file widget (tag `<meta>` di `<head>`):
+
+| Meta | Fungsi |
+|---|---|
+| `fp-title` | Judul di kartu |
+| `fp-desc` | Deskripsi singkat di kartu |
+| `fp-size` | Ukuran jendela, misalnya `320x400` |
+| `fp-glass` | Isi `1` untuk jendela kaca (latar transparan dengan blur) |
+
+Halaman widget bisa memanggil `window.chrome.webview.postMessage("drag")` (geser jendela) dan `"close"` (tutup). Untuk timer, kirim `"alarm|<epoch_ms>|<bunyi 0/1>|<notifikasi 0/1>|<judul>|<teks>"` supaya bunyi dan notifikasi muncul dari proses widget walau tampilannya sedang berhenti; `"alarm|clear"` membatalkan.
+
+- **Kaca:** blur Windows bisa dimatikan di Pengaturan (menghemat GPU).
 - **Tertutup fullscreen:** kalau game fullscreen/borderless/exclusive menutupi monitor tempat widget berada, tampilan widget dimatikan sampai kamu kembali ke desktop.
-- **Pomodoro:** waktu dihitung dari jam selesai yang pasti, jadi tetap akurat walau widget tertutup. Bunyi dan notifikasi saat selesai dipegang oleh proses widget, jadi tetap muncul. Di game exclusive fullscreen notifikasi bisa tertahan sampai kamu keluar dari game, tapi bunyi tetap terdengar. Ada tombol "Tes bunyi dan notifikasi" di pengaturan widget.
+- **Pomodoro:** waktu dihitung dari jam selesai yang pasti, jadi tetap akurat walau widget tertutup. Di game exclusive fullscreen notifikasi bisa tertahan sampai kamu keluar dari game, tapi bunyi tetap terdengar.
 
 ### Font (opsional)
 

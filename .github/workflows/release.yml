@@ -59,7 +59,7 @@ jobs:
           if [ -f target/release/featherpaper-widget.exe ]; then
             cp target/release/featherpaper-widget.exe stage/
             mkdir -p stage/widgets
-            cp widgets/*.html stage/widgets/
+            cp widgets/* stage/widgets/
           else
             echo "::warning::featherpaper-widget.exe tidak terbuat, widget dilewati"
           fi
