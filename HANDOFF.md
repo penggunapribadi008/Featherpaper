@@ -206,3 +206,7 @@ Keputusan pengguna: widget berupa jendela terpisah (bukan satu scene meja); gaya
 - Widget buatan pengguna satu file tidak bisa memuat aset lain (pakai "Dari folder").
 - Preview otomatis (potret dari host) belum ada.
 - Seret-lepas file .html ke jendela masih menambah ke Library wallpaper, bukan ke Widget.
+
+### Diagnosis build widget (4 Des 2026)
+- Hasil run #28: build hijau tapi langkah "Build widget (opsional)" gagal (exit code 1), jadi `featherpaper-widget.exe` tidak ikut dirilis. Log errornya belum dibaca.
+- Workflow diubah: langkah itu kini menulis log ke `widget-build.log`, memunculkan hingga 10 baris error sebagai Annotations, dan menaruh daftar error di Summary run. Kirim isi Annotations/Summary itu ke Claude untuk diperbaiki.

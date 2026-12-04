@@ -39,7 +39,26 @@ jobs:
       # Widget (WebView2) dibuild terpisah dan opsional: kalau gagal, wallpaper dan UI tetap dirilis.
       - name: Build widget (opsional)
         continue-on-error: true
-        run: cargo build --release --features widgets --bin featherpaper-widget
+        shell: bash
+        run: |
+          set +e
+          cargo build --release --features widgets --bin featherpaper-widget --message-format short 2> widget-build.log
+          code=$?
+          if [ $code -ne 0 ]; then
+            # Tampilkan error langsung di halaman ringkasan run (Annotations dan Summary), tanpa perlu membuka log.
+            grep -E "error" widget-build.log | head -10 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            {
+              echo "### Error build widget"
+              echo '```'
+              grep -E "error|warning: unused" widget-build.log | head -60
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "----- log lengkap -----"
+            cat widget-build.log
+          fi
+          exit $code
 
       - name: Download mpv (build Windows x64 terbaru)
         shell: bash
