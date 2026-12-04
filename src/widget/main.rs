@@ -152,6 +152,8 @@ struct CompositionAttrData {
 #[link(name = "user32")]
 extern "system" {
     fn SetWindowCompositionAttribute(hwnd: HWND, data: *mut CompositionAttrData) -> BOOL;
+    /// 0x40 = MB_ICONASTERISK (bunyi "informasi" bawaan Windows).
+    fn MessageBeep(utype: u32) -> BOOL;
 }
 
 #[repr(C)]
@@ -389,7 +391,7 @@ unsafe fn remove_balloon_icon(hwnd: HWND) {
 
 unsafe fn fire_alarm(hwnd: HWND, a: &Alarm) {
     if a.sound {
-        let _ = MessageBeep(MB_ICONASTERISK);
+        let _ = MessageBeep(0x40);
         BEEPS_LEFT.store(2, Ordering::Relaxed);
         let _ = SetTimer(hwnd, TIMER_BEEP, 800, None);
     }
@@ -467,7 +469,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 TIMER_BEEP => {
                     let left = BEEPS_LEFT.load(Ordering::Relaxed);
                     if left > 0 {
-                        let _ = MessageBeep(MB_ICONASTERISK);
+                        let _ = MessageBeep(0x40);
                         BEEPS_LEFT.store(left - 1, Ordering::Relaxed);
                     }
                     if left <= 1 {
@@ -703,8 +705,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .expect("send over mpsc channel");
                     Ok(())
                 }),
-            )?;
-            rx.recv().map_err(|_| webview2_com::Error::SendError)??
+            )
+            .map_err(|_| "WebView2 gagal dibuat".to_string())?;
+            rx.recv().map_err(|_| "WebView2 terputus".to_string())??
         };
 
         let controller = {
@@ -721,8 +724,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .expect("send over mpsc channel");
                     Ok(())
                 }),
-            )?;
-            rx.recv().map_err(|_| webview2_com::Error::SendError)??
+            )
+            .map_err(|_| "WebView2 gagal dibuat".to_string())?;
+            rx.recv().map_err(|_| "WebView2 terputus".to_string())??
         };
 
         let webview = controller.CoreWebView2()?;

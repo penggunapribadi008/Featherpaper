@@ -210,3 +210,10 @@ Keputusan pengguna: widget berupa jendela terpisah (bukan satu scene meja); gaya
 ### Diagnosis build widget (4 Des 2026)
 - Hasil run #28: build hijau tapi langkah "Build widget (opsional)" gagal (exit code 1), jadi `featherpaper-widget.exe` tidak ikut dirilis. Log errornya belum dibaca.
 - Workflow diubah: langkah itu kini menulis log ke `widget-build.log`, memunculkan hingga 10 baris error sebagai Annotations, dan menaruh daftar error di Summary run. Kirim isi Annotations/Summary itu ke Claude untuk diperbaiki.
+
+### Perbaikan build widget (v0.5.1, 4 Des 2026)
+Error dari Annotations run (widget host tidak pernah terbuild sebelumnya, termasuk kode asli v0.3.0):
+- `E0425 cannot find function MessageBeep` (2 tempat): fungsi itu tidak ada di jalur windows crate yang diimpor. Sekarang dideklarasikan sendiri di blok `extern "system"` (user32) dan dipanggil `MessageBeep(0x40)`.
+- `E0277 ? couldn't convert webview2_com::Error` (4 tempat, pembuatan environment/controller WebView2): `webview2_com::Error` tidak mengimplementasikan `std::error::Error`. Diganti `.map_err(|_| "...".to_string())?`.
+- Annotations dibatasi 10 baris dan sempat terisi baris "Compiling/Downloaded"; filter workflow diperketat (`: error[` / `: error:`) supaya hanya error asli yang tampil. Kalau masih ada error lain, kirim lagi isi Annotations/Summary.
+- Versi 0.5.1.
