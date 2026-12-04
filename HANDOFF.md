@@ -217,3 +217,7 @@ Error dari Annotations run (widget host tidak pernah terbuild sebelumnya, termas
 - `E0277 ? couldn't convert webview2_com::Error` (4 tempat, pembuatan environment/controller WebView2): `webview2_com::Error` tidak mengimplementasikan `std::error::Error`. Diganti `.map_err(|_| "...".to_string())?`.
 - Annotations dibatasi 10 baris dan sempat terisi baris "Compiling/Downloaded"; filter workflow diperketat (`: error[` / `: error:`) supaya hanya error asli yang tampil. Kalau masih ada error lain, kirim lagi isi Annotations/Summary.
 - Versi 0.5.1.
+
+### Perbaikan build widget (v0.5.2)
+- Satu-satunya error yang tersisa di run sebelumnya: `E0433 cannot find type EventRegistrationToken` (`src/widget/main.rs`, pendaftaran `add_WebMessageReceived`). Diganti `let mut token = Default::default();` supaya tipenya mengikuti parameter fungsi (di webview2-com 0.33 bisa berupa i64). Versi 0.5.2.
+- Error borrow-checker (kalau ada) baru muncul setelah error tipe hilang; kirim Annotations/Summary lagi kalau widget masih gagal terbuild.

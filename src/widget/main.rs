@@ -753,7 +753,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // Pesan dari halaman: "drag" (geser jendela) dan "close" (tutup widget).
-        let mut token = EventRegistrationToken::default();
+        // Tipe token ditentukan dari parameter add_WebMessageReceived (berbeda antar versi webview2-com).
+        let mut token = Default::default();
         webview.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_webview, args| {
                 if let Some(args) = args {
