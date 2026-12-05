@@ -1,4 +1,4 @@
-// Featherpaper widget host 0.6.0
+// Featherpaper widget host 0.7.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
@@ -48,6 +48,8 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+mod bridge;
 
 static NAME: OnceLock<String> = OnceLock::new();
 /// Mode wallpaper: HWND jendela wall milik engine (0 = mode widget biasa).
@@ -450,6 +452,75 @@ unsafe fn check_alarm(hwnd: HWND) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Jembatan halaman <-> host (lihat bridge.rs). Halaman mengirim "b|<json>", host membalas
+// lewat PostWebMessageAsString dengan {"id":..,"ok":true,"data":..} atau {"id":..,"ok":false,"error":".."}.
+// ---------------------------------------------------------------------------
+
+/// Jalur berkas yang diseret ke halaman (halaman memakai postMessageWithAdditionalObjects).
+unsafe fn dropped_paths(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Ok(args2) = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>() else {
+        return out;
+    };
+    let Ok(col) = args2.AdditionalObjects() else {
+        return out;
+    };
+    let mut n: u32 = 0;
+    if col.Count(&mut n).is_err() {
+        return out;
+    }
+    for i in 0..n {
+        if let Ok(obj) = col.GetValueAtIndex(i) {
+            if let Ok(file) = obj.cast::<ICoreWebView2File>() {
+                let mut p = PWSTR::null();
+                if file.Path(&mut p).is_ok() {
+                    out.push(take_pwstr(p));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Ubah ukuran jendela widget (dalam piksel 96-DPI), posisi kiri-atas tetap.
+unsafe fn resize_window(hwnd: HWND, w: i32, h: i32) {
+    let scale = GetDpiForSystem() as f32 / 96.0;
+    let pw = (w.clamp(200, 1400) as f32 * scale) as i32;
+    let ph = (h.clamp(160, 1400) as f32 * scale) as i32;
+    let mut r = RECT::default();
+    if GetWindowRect(hwnd, &mut r).is_ok() {
+        let _ = MoveWindow(hwnd, r.left, r.top, pw, ph, true);
+    }
+}
+
+unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICoreWebView2WebMessageReceivedEventArgs, js: &str) {
+    let req: serde_json::Value = match serde_json::from_str(js) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let result: Result<serde_json::Value, String> = if op == "resize" {
+        let w = req.get("w").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let h = req.get("h").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        resize_window(hwnd, w, h);
+        Ok(serde_json::json!({}))
+    } else if op == "drop" {
+        let dropped = dropped_paths(args);
+        bridge::call(&req, &dropped)
+    } else {
+        bridge::call(&req, &[])
+    };
+    let reply = match result {
+        Ok(v) => serde_json::json!({ "id": id, "ok": true, "data": v }),
+        Err(e) => serde_json::json!({ "id": id, "ok": false, "error": e }),
+    };
+    if let Some(wv) = sender {
+        let _ = wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => {
@@ -791,7 +862,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Tipe token ditentukan dari parameter add_WebMessageReceived (berbeda antar versi webview2-com).
         let mut token = Default::default();
         webview.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(move |_webview, args| {
+            &WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
                 if let Some(args) = args {
                     let mut msg = PWSTR::null();
                     if args.TryGetWebMessageAsString(&mut msg).is_ok() {
@@ -803,6 +874,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                         } else if let Some(rest) = text.strip_prefix("alarm|") {
                             set_alarm(rest);
+                        } else if let Some(js) = text.strip_prefix("b|") {
+                            handle_bridge(hwnd, sender.as_ref(), &args, js);
                         }
                     }
                 }

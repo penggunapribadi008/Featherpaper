@@ -1,0 +1,356 @@
+//! Jembatan halaman widget <-> program widget: membaca/menulis berkas, daftar folder, membuka berkas,
+//! dan memindahkan berkas ke dalam folder Featherpaper (dipakai widget Rak dan Journal).
+//!
+//! Semua jalur yang dikirim halaman bersifat RELATIF terhadap folder data Featherpaper (`root()`)
+//! dan tidak boleh keluar dari sana. Satu-satunya jalur absolut yang diterima adalah sumber berkas
+//! yang dipindahkan ke dalam folder itu (hasil seret-lepas atau dialog pilih berkas).
+
+use serde_json::{json, Value};
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::UNIX_EPOCH;
+
+/// Folder data: Dokumen\Featherpaper (atau %APPDATA%\Featherpaper\data kalau folder Dokumen tidak ada).
+pub fn root() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let docs = PathBuf::from(&home).join("Documents");
+    let base = if !home.is_empty() && docs.exists() {
+        docs.join("Featherpaper")
+    } else {
+        PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Featherpaper").join("data")
+    };
+    let _ = std::fs::create_dir_all(&base);
+    base
+}
+
+/// Gabungkan jalur relatif ke root; tolak jalur absolut, `..`, dan huruf drive.
+fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    let mut p = root.to_path_buf();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(s) => p.push(s),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(p)
+}
+
+/// Nama berkas/folder yang aman (tanpa pemisah jalur dan karakter terlarang Windows).
+fn clean_name(s: &str) -> Option<String> {
+    let t = s.trim().trim_end_matches('.').trim();
+    if t.is_empty() || t.len() > 120 {
+        return None;
+    }
+    if t.chars().any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()) {
+        return None;
+    }
+    Some(t.to_string())
+}
+
+/// Sumber yang boleh dipindahkan: ada, bukan akar drive, bukan folder sistem, bukan induk folder data.
+fn src_allowed(root: &Path, src: &Path) -> bool {
+    if !src.exists() || src.file_name().is_none() {
+        return false;
+    }
+    if root.starts_with(src) {
+        return false;
+    }
+    for var in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.is_empty() && src.starts_with(&v) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn unique_path(dir: &Path, name: &OsStr) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = p.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+    for i in 2..1000 {
+        let c = dir.join(format!("{stem} ({i}){ext}"));
+        if !c.exists() {
+            return c;
+        }
+    }
+    first
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let to = dst.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &to)?;
+        } else {
+            std::fs::copy(e.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Pindahkan berkas/folder. Rename cepat kalau satu drive; kalau beda drive: salin lalu hapus asli.
+fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    if src.is_dir() {
+        copy_tree(src, dst)?;
+        std::fs::remove_dir_all(src)
+    } else {
+        std::fs::copy(src, dst)?;
+        std::fs::remove_file(src)
+    }
+}
+
+fn text_arg<'a>(req: &'a Value, key: &str) -> &'a str {
+    req.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+/// Pindahkan banyak sumber ke folder `dir` (di dalam root).
+fn do_import(root: &Path, dir: &Path, sources: &[String]) -> Value {
+    let _ = std::fs::create_dir_all(dir);
+    let mut moved: Vec<String> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    for s in sources {
+        let src = PathBuf::from(s);
+        let label = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| s.clone());
+        if !src_allowed(root, &src) {
+            failed.push(json!({ "name": label, "error": "tidak boleh dipindahkan" }));
+            continue;
+        }
+        let Some(name) = src.file_name() else { continue };
+        let dst = unique_path(dir, name);
+        match move_path(&src, &dst) {
+            Ok(()) => moved.push(dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(label)),
+            Err(e) => failed.push(json!({ "name": label, "error": e.to_string() })),
+        }
+    }
+    json!({ "moved": moved, "failed": failed })
+}
+
+fn millis(t: Option<std::time::SystemTime>) -> u64 {
+    t.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Jalankan satu perintah dari halaman. `dropped` = jalur berkas hasil seret-lepas (untuk op "drop").
+pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
+    let op = text_arg(req, "op");
+    let root = root();
+    let rel = text_arg(req, "path");
+    let target = || safe_join(&root, rel).ok_or_else(|| "jalur tidak diizinkan".to_string());
+
+    match op {
+        "root" => Ok(json!({ "path": root.to_string_lossy() })),
+
+        "list" => {
+            let dir = target()?;
+            let _ = std::fs::create_dir_all(&dir);
+            let mut out: Vec<Value> = Vec::new();
+            for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let lower = name.to_lowercase();
+                if name.starts_with('.') || lower == "desktop.ini" || lower == "thumbs.db" {
+                    continue;
+                }
+                let md = e.metadata().ok();
+                let is_dir = md.as_ref().map_or(false, |m| m.is_dir());
+                let size = md.as_ref().map_or(0, |m| m.len());
+                let mtime = millis(md.and_then(|m| m.modified().ok()));
+                out.push(json!({
+                    "name": name,
+                    "dir": is_dir,
+                    "size": size,
+                    "mtime": mtime,
+                    "abs": e.path().to_string_lossy(),
+                }));
+            }
+            Ok(json!({ "entries": out, "abs": dir.to_string_lossy() }))
+        }
+
+        "read" => {
+            let p = target()?;
+            match std::fs::metadata(&p) {
+                Ok(m) if m.len() > 4 * 1024 * 1024 => Err("berkas terlalu besar".into()),
+                Ok(_) => {
+                    let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+                    Ok(json!({ "text": String::from_utf8_lossy(&bytes) }))
+                }
+                Err(_) => Ok(json!({ "text": Value::Null })),
+            }
+        }
+
+        "write" => {
+            let p = target()?;
+            let text = text_arg(req, "text");
+            if text.len() > 4 * 1024 * 1024 {
+                return Err("teks terlalu besar".into());
+            }
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            // Tulis ke berkas sementara dulu supaya berkas lama tidak rusak kalau proses terhenti.
+            let tmp = p.with_extension("tmp-fp");
+            std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        "delete" => {
+            let p = target()?;
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !(ext == "md" || ext == "txt" || ext == "json") || !p.is_file() {
+                return Err("hanya berkas teks yang boleh dihapus".into());
+            }
+            std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        "mkdir" => {
+            let p = target()?;
+            std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        // Hapus folder kosong (gagal kalau masih ada isinya).
+        "rmdir" => {
+            let p = target()?;
+            if p == root {
+                return Err("jalur tidak diizinkan".into());
+            }
+            std::fs::remove_dir(&p).map_err(|_| "folder tidak kosong".to_string())?;
+            Ok(json!({}))
+        }
+
+        "rename" => {
+            let p = target()?;
+            let new_name = clean_name(text_arg(req, "name")).ok_or_else(|| "nama tidak valid".to_string())?;
+            let parent = p.parent().ok_or_else(|| "jalur tidak valid".to_string())?;
+            let dst = parent.join(&new_name);
+            if dst.exists() {
+                return Err("nama itu sudah dipakai".into());
+            }
+            std::fs::rename(&p, &dst).map_err(|e| e.to_string())?;
+            Ok(json!({ "name": new_name }))
+        }
+
+        // Buka dengan program bawaan Windows (berkas, pintasan, aplikasi, atau folder).
+        "open" => {
+            let p = target()?;
+            if !p.exists() {
+                return Err("berkas tidak ditemukan".into());
+            }
+            Command::new("explorer").arg(&p).spawn().map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        "reveal" => {
+            let p = target()?;
+            if !p.exists() {
+                return Err("berkas tidak ditemukan".into());
+            }
+            Command::new("explorer")
+                .arg(format!("/select,{}", p.display()))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        "openDir" => {
+            let p = target()?;
+            let _ = std::fs::create_dir_all(&p);
+            Command::new("explorer").arg(&p).spawn().map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        // Kembalikan berkas/folder dari Rak ke Desktop.
+        "eject" => {
+            let p = target()?;
+            if !p.exists() {
+                return Err("berkas tidak ditemukan".into());
+            }
+            let home = std::env::var("USERPROFILE").map_err(|_| "folder Desktop tidak ditemukan".to_string())?;
+            let desktop = PathBuf::from(home).join("Desktop");
+            if !desktop.exists() {
+                return Err("folder Desktop tidak ditemukan".into());
+            }
+            let name = p.file_name().ok_or_else(|| "nama tidak valid".to_string())?;
+            let dst = unique_path(&desktop, name);
+            move_path(&p, &dst).map_err(|e| e.to_string())?;
+            Ok(json!({ "name": dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }))
+        }
+
+        // Cari teks di berkas .md/.txt dalam satu folder (tidak rekursif).
+        "search" => {
+            let dir = target()?;
+            let q = text_arg(req, "q").trim().to_lowercase();
+            let mut hits: Vec<Value> = Vec::new();
+            if q.is_empty() {
+                return Ok(json!({ "hits": hits }));
+            }
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().map_or(false, |x| x.eq_ignore_ascii_case("md") || x.eq_ignore_ascii_case("txt")))
+                .collect();
+            files.sort();
+            files.reverse(); // terbaru dulu (nama berformat tanggal)
+            for f in files {
+                if hits.len() >= 100 {
+                    break;
+                }
+                let Ok(bytes) = std::fs::read(&f) else { continue };
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                let lower = text.to_lowercase();
+                if let Some(pos) = lower.find(&q) {
+                    // Potong potongan teks di sekitar kecocokan (aman terhadap batas karakter).
+                    let from = text.char_indices().map(|(i, _)| i).filter(|i| *i + 40 >= pos).next().unwrap_or(0);
+                    let snippet: String = text[from..].chars().take(100).collect();
+                    hits.push(json!({
+                        "name": f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                        "snippet": snippet.replace('\n', " "),
+                    }));
+                }
+            }
+            Ok(json!({ "hits": hits }))
+        }
+
+        // Dialog pilih berkas (alternatif seret-lepas). Hasilnya jalur absolut untuk op "import".
+        "pick" => {
+            let picked = rfd::FileDialog::new().set_title("Pilih berkas untuk dimasukkan ke Rak").pick_files();
+            let paths: Vec<String> = picked
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            Ok(json!({ "paths": paths }))
+        }
+
+        "import" => {
+            let dir = target()?;
+            let paths: Vec<String> = req
+                .get("paths")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            Ok(do_import(&root, &dir, &paths))
+        }
+
+        "drop" => {
+            let dir = target()?;
+            Ok(do_import(&root, &dir, dropped))
+        }
+
+        _ => Err(format!("perintah tidak dikenal: {op}")),
+    }
+}

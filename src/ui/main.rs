@@ -233,7 +233,8 @@ fn stop_widget(name: String) {
     });
 }
 
-const BUILTIN_WIDGETS: [&str; 3] = ["todo", "notes", "pomodoro"];
+/// Widget bawaan. todo/notes/pomodoro punya bendera sendiri di Config; yang lain disimpan di `widgets_on`.
+const BUILTIN_WIDGETS: [&str; 5] = ["todo", "notes", "pomodoro", "rak", "journal"];
 
 fn widget_is_on(cfg: &Config, name: &str) -> bool {
     match name {
@@ -2967,7 +2968,10 @@ fn main() -> eframe::Result<()> {
             }
         }
         for n in cfg.widgets_on.clone() {
-            let _ = start_widget(&n);
+            // Widget bawaan sudah dijalankan oleh loop di atas.
+            if !BUILTIN_WIDGETS.contains(&n.as_str()) {
+                let _ = start_widget(&n);
+            }
         }
         return Ok(());
     }

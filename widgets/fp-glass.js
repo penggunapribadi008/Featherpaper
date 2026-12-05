@@ -31,4 +31,36 @@
     }
   };
   fp.setTint(fp.defaultTint);
+
+  /* ---- Jembatan ke program widget (berkas, folder, buka, impor) ----
+     fp.call(op, args, files?) -> Promise. Jalur selalu relatif terhadap folder data Featherpaper
+     (Dokumen\Featherpaper). Ops: root, list, read, write, delete, mkdir, rmdir, rename, open, reveal,
+     openDir, eject, search, pick, import, drop (kirim `files` dari DataTransfer), resize. */
+  var pending = {}, seq = 0;
+  function onMessage(e) {
+    var m = e.data;
+    if (typeof m === "string") { try { m = JSON.parse(m); } catch (_) { return; } }
+    if (!m || m.id == null) return;
+    var p = pending[m.id];
+    if (!p) return;
+    delete pending[m.id];
+    if (m.ok) p.res(m.data); else p.rej(new Error(m.error || "gagal"));
+  }
+  try { window.chrome.webview.addEventListener("message", onMessage); } catch (_) {}
+  fp.hasHost = !!(window.chrome && window.chrome.webview);
+  fp.call = function (op, args, files, timeoutMs) {
+    return new Promise(function (res, rej) {
+      var id = ++seq;
+      pending[id] = { res: res, rej: rej };
+      var msg = "b|" + JSON.stringify(Object.assign({}, args || {}, { id: id, op: op }));
+      try {
+        var wv = window.chrome.webview;
+        if (files && wv.postMessageWithAdditionalObjects) wv.postMessageWithAdditionalObjects(msg, files);
+        else wv.postMessage(msg);
+      } catch (err) { delete pending[id]; rej(err); return; }
+      setTimeout(function () {
+        if (pending[id]) { delete pending[id]; rej(new Error("waktu habis")); }
+      }, timeoutMs || 20000);
+    });
+  };
 })();

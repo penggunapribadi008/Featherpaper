@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="fp-title" content="Journal">
+<meta name="fp-desc" content="Jurnal harian berlatar kaca. Satu catatan per hari, disimpan sebagai file Markdown di Dokumen\Featherpaper\Journal.">
+<meta name="fp-size" content="380x500">
+<meta name="fp-glass" content="1">
+<title>Journal</title>
+<link rel="stylesheet" href="fp-glass.css">
+<style>
+  .top { height: 42px; }
+  .datebar { display: flex; align-items: center; gap: 4px; padding: 0 12px 4px; flex: none; }
+  .datebar .nav { width: 28px; height: 28px; border-radius: 8px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
+  .datebar .nav:hover { background: var(--chip-hover); color: #fff; }
+  .datebar .date { flex: 1; background: var(--chip); border: 0; color: var(--fg); font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 10px; cursor: pointer; text-align: center; }
+  .datebar .date:hover { background: var(--chip-hover); }
+  .datebar .today { background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; padding: 4px 6px; border-radius: 8px; }
+  .datebar .today:hover { color: #fff; background: var(--chip); }
+  .moodbar { display: flex; align-items: center; gap: 4px; padding: 2px 14px 8px; flex: none; }
+  .moodbar button { width: 34px; height: 34px; border-radius: 10px; border: 1.5px solid transparent; background: var(--chip); cursor: pointer; font-size: 18px; line-height: 1; filter: grayscale(.85); opacity: .75; }
+  .moodbar button:hover { opacity: 1; filter: none; }
+  .moodbar button.on { filter: none; opacity: 1; border-color: var(--accent); }
+  .moodbar .stat { margin-left: auto; font-size: 11px; color: var(--muted); text-align: right; line-height: 1.4; }
+  .editor { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 14px; background: var(--chip); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .editor:focus-within { border-color: var(--accent); }
+  .editor input { background: none; border: 0; border-bottom: 1px solid rgba(255,255,255,.12); color: var(--fg); font: inherit; font-weight: 600; font-size: 15px; padding: 11px 14px 9px; outline: none; user-select: text; }
+  .editor input::placeholder, .editor textarea::placeholder { color: var(--muted); font-weight: 400; }
+  .editor textarea { flex: 1; background: none; border: 0; color: var(--fg); font: inherit; line-height: 1.6; padding: 10px 14px; resize: none; outline: none; user-select: text; }
+  .wrap[data-fs="s"] .editor textarea { font-size: 13px; }
+  .wrap[data-fs="m"] .editor textarea { font-size: 14px; }
+  .wrap[data-fs="l"] .editor textarea { font-size: 16px; }
+  .wrap[data-font="serif"] .editor textarea, .wrap[data-font="serif"] .editor input { font-family: Georgia, "Times New Roman", serif; }
+  .prompt { display: flex; align-items: center; gap: 8px; margin: 0 14px 6px; font-size: 12px; color: var(--muted); flex: none; min-height: 22px; }
+  .prompt span { flex: 1; cursor: pointer; line-height: 1.35; }
+  .prompt span:hover { color: #fff; }
+  .prompt button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; border-radius: 6px; width: 24px; height: 24px; }
+  .prompt button:hover { color: #fff; background: var(--chip-hover); }
+  .foot { display: flex; justify-content: space-between; padding: 6px 18px 12px; font-size: 12px; color: var(--muted); flex: none; }
+
+  /* kalender dan pencarian: lapisan solid di atas editor */
+  .layer { position: absolute; left: 0; right: 0; top: 42px; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); display: none; flex-direction: column; z-index: 6; padding: 10px 14px 14px; }
+  .layer.show { display: flex; }
+  #calLayer { top: 78px; }   /* di bawah bilah tanggal supaya tombol tanggal tetap bisa ditekan */
+  .cal-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .cal-h b { font-size: 14px; font-weight: 600; }
+  .cal-h button { width: 28px; height: 28px; border-radius: 8px; border: 0; background: var(--chip); color: #fff; cursor: pointer; }
+  .cal-h button:hover { background: var(--chip-hover); }
+  .cal-g { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+  .cal-g .dn { font-size: 10px; color: var(--muted); text-align: center; padding: 2px 0 4px; }
+  .cal-g button { position: relative; aspect-ratio: 1; border-radius: 10px; border: 0; background: none; color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; }
+  .cal-g button:hover { background: var(--chip-hover); }
+  .cal-g button.out { color: rgba(255,255,255,.28); }
+  .cal-g button.today { border: 1.5px solid var(--accent); }
+  .cal-g button.sel { background: var(--accent); color: var(--ink); font-weight: 700; }
+  .cal-g button.has::after { content: ""; position: absolute; left: 50%; bottom: 4px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--accent); }
+  .cal-g button.sel.has::after { background: var(--ink); }
+  .cal-foot { margin-top: auto; font-size: 12px; color: var(--muted); text-align: center; padding-top: 10px; }
+  .res { flex: 1; overflow-y: auto; margin-top: 8px; }
+  .res button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid rgba(255,255,255,.07); color: var(--fg); font: inherit; padding: 9px 4px; cursor: pointer; }
+  .res button:hover { background: var(--chip); }
+  .res b { font-size: 12px; color: var(--accent); font-weight: 600; }
+  .res span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+  .res .none { color: var(--muted); font-size: 13px; padding: 24px 4px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap" data-fs="m" data-font="sans">
+  <div class="top" id="drag">
+    <h1 id="title">Journal</h1>
+    <button class="ib" id="searchBtn" title="Cari"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.2-4.2"/></svg></button>
+    <button class="ib" id="gear" title="Pengaturan"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    <button class="ib" id="close" title="Tutup widget"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+
+  <div class="datebar">
+    <button class="nav" id="prev" title="Hari sebelumnya">‹</button>
+    <button class="date" id="dateBtn" title="Buka kalender"></button>
+    <button class="nav" id="next" title="Hari berikutnya">›</button>
+    <button class="today" id="today">Hari ini</button>
+  </div>
+  <div class="moodbar" id="moodbar"><div class="stat" id="stat"></div></div>
+  <div class="prompt" id="prompt"><span id="promptText"></span><button id="promptNext" title="Ide lain">↻</button></div>
+  <div class="editor">
+    <input id="entryTitle" placeholder="Judul (boleh dikosongkan)" maxlength="120" autocomplete="off">
+    <textarea id="entryBody" placeholder="Tulis apa yang kamu rasakan, pikirkan, atau syukuri hari ini." spellcheck="false"></textarea>
+  </div>
+  <div class="foot"><span id="status"></span><span id="words"></span></div>
+
+  <section class="layer" id="calLayer">
+    <div class="cal-h"><button id="calPrev">‹</button><b id="calTitle"></b><button id="calNext">›</button></div>
+    <div class="cal-g" id="calGrid"></div>
+    <div class="cal-foot" id="calFoot"></div>
+  </section>
+  <section class="layer" id="searchLayer">
+    <input class="field" id="q" placeholder="Cari di semua entri" autocomplete="off">
+    <div class="res" id="res"></div>
+  </section>
+  <section class="panel" id="panel"><div class="pbody" id="pbody"></div></section>
+</div>
+
+<script src="fp-glass.js"></script>
+<script>
+(function () {
+  "use strict";
+  var LS = "featherpaper.journal.v1";
+  var DIR = "Journal";
+  var MOODS = [["😞", "Sedih"], ["🙁", "Kurang baik"], ["😐", "Biasa"], ["🙂", "Baik"], ["😄", "Senang"]];
+  var DAYS_MON = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+  var DAYS_FULL = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+  var MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+  var PROMPTS = [
+    "Apa satu hal kecil yang membuatmu tersenyum hari ini?",
+    "Apa yang paling menyita pikiranmu sekarang, dan kenapa?",
+    "Tiga hal yang kamu syukuri hari ini.",
+    "Apa yang kamu pelajari hari ini?",
+    "Kalau hari ini bisa diulang, apa yang ingin kamu ubah?",
+    "Siapa yang ingin kamu ucapi terima kasih, dan untuk apa?",
+    "Apa yang kamu tunggu-tunggu minggu ini?",
+    "Ceritakan satu momen hari ini seakan kamu menulis cerita.",
+    "Apa yang membuatmu lelah, dan apa yang membuatmu bersemangat?",
+    "Satu hal yang ingin kamu lakukan lebih sering?",
+    "Apa yang kamu butuhkan sekarang yang belum kamu berikan pada dirimu?",
+    "Tulis surat singkat untuk dirimu sepuluh tahun lagi."
+  ];
+
+  var cfg = { weekStart: "mon", prompts: true, fs: "m", font: "sans", tint: null };
+  var cur = ymd(new Date());          // tanggal yang sedang dibuka
+  var mood = 0;
+  var dates = {};                     // tanggal yang punya entri
+  var calMonth = null;                // {y, m} bulan yang tampil di kalender
+  var saveTimer = null, dirty = false, loadSeq = 0, promptIdx = 0;
+
+  function $(id) { return document.getElementById(id); }
+  function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; }
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function ymd(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function parseYmd(s) { var p = s.split("-"); return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])); }
+  function addDays(s, n) { var d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); }
+  function niceDate(s) { var d = parseYmd(s); return DAYS_FULL[d.getDay()] + ", " + d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear(); }
+  function loadCfg() { try { var t = JSON.parse(localStorage.getItem(LS)); if (t) cfg = Object.assign(cfg, t); } catch (e) {} }
+  function saveCfg() { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch (e) {} }
+  function wordCount(t) { t = t.trim(); return t ? t.split(/\s+/).length : 0; }
+  function setStatus(t) { $("status").textContent = t; }
+
+  /* ---- format berkas: front matter + judul + isi ---- */
+  function parseEntry(text) {
+    var out = { mood: 0, title: "", body: "" };
+    if (text == null) return out;
+    var t = text.replace(/\r\n/g, "\n");
+    if (t.indexOf("---\n") === 0) {
+      var end = t.indexOf("\n---", 4);
+      if (end > 0) {
+        var fm = t.slice(4, end).split("\n");
+        fm.forEach(function (l) { var m = l.match(/^mood:\s*(\d)/); if (m) out.mood = Number(m[1]); });
+        t = t.slice(end + 4).replace(/^\n/, "");
+      }
+    }
+    var m = t.match(/^#\s+(.*)\n?/);
+    if (m) { out.title = m[1].trim(); t = t.slice(m[0].length).replace(/^\n/, ""); }
+    out.body = t.replace(/\n$/, "");
+    return out;
+  }
+  function serialize(date, e) {
+    var s = "---\ndate: " + date + "\n" + (e.mood ? "mood: " + e.mood + "\n" : "") + "---\n";
+    if (e.title) s += "# " + e.title + "\n\n";
+    return s + e.body + "\n";
+  }
+
+  /* ---- muat, simpan ---- */
+  function renderMood() {
+    var bar = $("moodbar");
+    Array.prototype.slice.call(bar.querySelectorAll("button")).forEach(function (b) { bar.removeChild(b); });
+    MOODS.forEach(function (m, i) {
+      var b = el("button", mood === i + 1 ? "on" : "", m[0]); b.title = m[1];
+      b.onclick = function () { mood = (mood === i + 1) ? 0 : i + 1; renderMood(); changed(); };
+      bar.insertBefore(b, $("stat"));
+    });
+  }
+  function streak() {
+    var d = ymd(new Date()), n = 0;
+    if (!dates[d]) d = addDays(d, -1);
+    while (dates[d]) { n++; d = addDays(d, -1); }
+    return n;
+  }
+  function renderStat() {
+    var n = Object.keys(dates).length, s = streak();
+    $("stat").innerHTML = n + " entri" + (s > 1 ? "<br>" + s + " hari beruntun" : "");
+  }
+  function renderPrompt() {
+    var empty = !$("entryBody").value.trim() && !$("entryTitle").value.trim();
+    $("prompt").style.display = (cfg.prompts && empty) ? "" : "none";
+    $("promptText").textContent = PROMPTS[promptIdx % PROMPTS.length];
+  }
+  function renderHeader() {
+    $("dateBtn").textContent = niceDate(cur);
+    $("today").style.visibility = cur === ymd(new Date()) ? "hidden" : "visible";
+  }
+  function renderCounts() { $("words").textContent = wordCount($("entryBody").value) + " kata"; }
+
+  function loadDates() {
+    return fp.call("list", { path: DIR }).then(function (r) {
+      dates = {};
+      (r.entries || []).forEach(function (e) { var m = e.name.match(/^(\d{4}-\d{2}-\d{2})\.md$/); if (m) dates[m[1]] = true; });
+      renderStat();
+    });
+  }
+  function loadDay(date) {
+    var seq = ++loadSeq;
+    return fp.call("read", { path: DIR + "/" + date + ".md" }).then(function (r) {
+      if (seq !== loadSeq) return;
+      var e = parseEntry(r.text);
+      cur = date; mood = e.mood;
+      $("entryTitle").value = e.title; $("entryBody").value = e.body;
+      dirty = false; setStatus(r.text == null ? "Entri baru" : "Tersimpan");
+      renderHeader(); renderMood(); renderCounts(); renderPrompt();
+    }).catch(function (e) { setStatus("Gagal membuka: " + e.message); });
+  }
+  function flush() {
+    clearTimeout(saveTimer);
+    if (!dirty) return Promise.resolve();
+    dirty = false;
+    var date = cur, e = { mood: mood, title: $("entryTitle").value.trim(), body: $("entryBody").value.replace(/\s+$/, "") };
+    var path = DIR + "/" + date + ".md";
+    if (!e.mood && !e.title && !e.body) {
+      // kosong: hapus berkas supaya tidak ada entri hantu
+      if (!dates[date]) { setStatus("Entri baru"); return Promise.resolve(); }
+      return fp.call("delete", { path: path }).then(function () { delete dates[date]; renderStat(); setStatus("Entri kosong dihapus"); })
+        .catch(function (err) { setStatus("Gagal menghapus: " + err.message); });
+    }
+    return fp.call("write", { path: path, text: serialize(date, e) }).then(function () {
+      dates[date] = true; renderStat(); setStatus("Tersimpan");
+    }).catch(function (err) { dirty = true; setStatus("Gagal menyimpan: " + err.message); });
+  }
+  function changed() {
+    dirty = true; setStatus("Menyimpan...");
+    clearTimeout(saveTimer); saveTimer = setTimeout(flush, 700);
+    renderCounts(); renderPrompt();
+  }
+  function goTo(date) { return flush().then(function () { closeLayers(); return loadDay(date); }); }
+
+  /* ---- kalender ---- */
+  function renderCal() {
+    var y = calMonth.y, m = calMonth.m;
+    $("calTitle").textContent = MONTHS[m] + " " + y;
+    var g = $("calGrid"); g.innerHTML = "";
+    var heads = cfg.weekStart === "mon" ? DAYS_MON : ["Min"].concat(DAYS_MON.slice(0, 6));
+    heads.forEach(function (d) { g.appendChild(el("div", "dn", d)); });
+    var first = new Date(y, m, 1), lead = (first.getDay() + (cfg.weekStart === "mon" ? 6 : 0)) % 7;
+    var start = new Date(y, m, 1 - lead), today = ymd(new Date());
+    for (var i = 0; i < 42; i++) {
+      var d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), s = ymd(d);
+      var cls = (d.getMonth() !== m ? "out " : "") + (s === today ? "today " : "") + (s === cur ? "sel " : "") + (dates[s] ? "has" : "");
+      var b = el("button", cls.trim(), String(d.getDate()));
+      (function (ds) { b.onclick = function () { goTo(ds); }; })(s);
+      g.appendChild(b);
+    }
+    $("calFoot").textContent = Object.keys(dates).length + " entri tersimpan";
+  }
+  function openCal() {
+    closeLayers();
+    var d = parseYmd(cur); calMonth = { y: d.getFullYear(), m: d.getMonth() };
+    renderCal(); $("calLayer").classList.add("show");
+  }
+  function closeLayers() { $("calLayer").classList.remove("show"); $("searchLayer").classList.remove("show"); $("panel").classList.remove("show"); $("title").textContent = "Journal"; }
+
+  /* ---- pencarian ---- */
+  var searchTimer = null;
+  function runSearch() {
+    var q = $("q").value.trim(), res = $("res");
+    if (!q) { res.innerHTML = '<div class="none">Ketik kata yang ingin dicari.</div>'; return; }
+    fp.call("search", { path: DIR, q: q }).then(function (r) {
+      res.innerHTML = "";
+      if (!r.hits || !r.hits.length) { res.innerHTML = '<div class="none">Tidak ada yang cocok.</div>'; return; }
+      r.hits.forEach(function (h) {
+        var date = h.name.replace(/\.md$/, "");
+        var b = el("button", null, "<b>" + (/^\d{4}-/.test(date) ? niceDate(date) : date) + "</b><span></span>");
+        b.querySelector("span").textContent = h.snippet.replace(/^[-\s]*date:\s*\S+\s*(mood:\s*\d\s*)?-*\s*/, "").trim() || h.snippet;
+        b.onclick = function () { if (/^\d{4}-\d{2}-\d{2}$/.test(date)) goTo(date); };
+        res.appendChild(b);
+      });
+    }).catch(function (e) { res.innerHTML = '<div class="none">Gagal mencari: ' + String(e.message).replace(/</g, "&lt;") + "</div>"; });
+  }
+  function openSearch() {
+    var show = !$("searchLayer").classList.contains("show");
+    closeLayers();
+    if (!show) return;
+    $("searchLayer").classList.add("show"); $("q").value = ""; runSearch(); setTimeout(function () { $("q").focus(); }, 30);
+  }
+
+  /* ---- pengaturan ---- */
+  function row(label, hint, ctrl) {
+    var r = el("div", "row"), l = el("div", "l", label);
+    if (hint) l.appendChild(el("span", "hint", hint));
+    r.appendChild(l); if (ctrl) r.appendChild(ctrl); return r;
+  }
+  function seg(opts, get, set) {
+    var w = el("div", "seg");
+    opts.forEach(function (o) {
+      var b = el("button", get() === o[1] ? "on" : "", o[0]);
+      b.onclick = function () { set(o[1]); Array.prototype.forEach.call(w.children, function (x) { x.classList.remove("on"); }); b.classList.add("on"); saveCfg(); applyCfg(); };
+      w.appendChild(b);
+    });
+    return w;
+  }
+  function toggle(get, set) {
+    var s = el("div", "sw" + (get() ? " on" : ""));
+    s.onclick = function () { var v = !get(); set(v); s.classList.toggle("on", v); saveCfg(); applyCfg(); };
+    return s;
+  }
+  function pbtn(label, fn, warn) { var b = el("button", "pbtn" + (warn ? " warn" : ""), label); b.onclick = function () { fn(b); }; return b; }
+  function applyCfg() {
+    $("wrap").setAttribute("data-fs", cfg.fs); $("wrap").setAttribute("data-font", cfg.font);
+    fp.setTint(cfg.tint == null ? fp.defaultTint : cfg.tint);
+    renderPrompt();
+  }
+  function buildPanel() {
+    var b = $("pbody"); b.innerHTML = "";
+    b.appendChild(row("Ide menulis", "Pertanyaan pemantik saat entri masih kosong", toggle(function () { return cfg.prompts; }, function (v) { cfg.prompts = v; })));
+    b.appendChild(row("Ukuran huruf", null, seg([["Kecil", "s"], ["Sedang", "m"], ["Besar", "l"]], function () { return cfg.fs; }, function (v) { cfg.fs = v; })));
+    b.appendChild(row("Font tulisan", null, seg([["Biasa", "sans"], ["Serif", "serif"]], function () { return cfg.font; }, function (v) { cfg.font = v; })));
+    b.appendChild(row("Minggu dimulai", null, seg([["Senin", "mon"], ["Minggu", "sun"]], function () { return cfg.weekStart; }, function (v) { cfg.weekStart = v; })));
+    var rg = el("div", "rng"), inp = el("input"), val = el("span", null, "");
+    inp.type = "range"; inp.min = 10; inp.max = 90; inp.value = cfg.tint == null ? fp.defaultTint : cfg.tint; val.textContent = inp.value + "%";
+    inp.oninput = function () { cfg.tint = Number(inp.value); val.textContent = inp.value + "%"; saveCfg(); applyCfg(); };
+    rg.style.cssText = "display:flex;align-items:center;gap:8px"; inp.style.cssText = "width:100px"; val.style.cssText = "min-width:34px;text-align:right;font-size:12px;color:var(--muted)";
+    rg.appendChild(inp); rg.appendChild(val);
+    b.appendChild(row("Kegelapan kaca", null, rg));
+    b.appendChild(pbtn("Buka folder Journal di Explorer", function () { fp.call("openDir", { path: DIR }); }));
+    b.appendChild(pbtn("Hapus entri " + niceDate(cur), function (btn) {
+      if (btn.getAttribute("data-sure") !== "1") {
+        btn.setAttribute("data-sure", "1"); btn.textContent = "Klik lagi untuk menghapus entri ini";
+        setTimeout(function () { btn.removeAttribute("data-sure"); btn.textContent = "Hapus entri " + niceDate(cur); }, 3000);
+        return;
+      }
+      $("entryTitle").value = ""; $("entryBody").value = ""; mood = 0; renderMood(); dirty = true; flush().then(function () { closeLayers(); renderPrompt(); });
+    }, true));
+    b.appendChild(el("div", "note", "Tiap hari disimpan sebagai satu file Markdown (Dokumen\\Featherpaper\\Journal\\TAHUN-BULAN-HARI.md), jadi bisa kamu buka, cadangkan, atau sinkronkan dengan alat lain."));
+  }
+
+  /* ---- pasang kejadian ---- */
+  $("prev").onclick = function () { goTo(addDays(cur, -1)); };
+  $("next").onclick = function () { goTo(addDays(cur, 1)); };
+  $("today").onclick = function () { goTo(ymd(new Date())); };
+  $("dateBtn").onclick = function () { if ($("calLayer").classList.contains("show")) closeLayers(); else openCal(); };
+  $("calPrev").onclick = function () { calMonth.m--; if (calMonth.m < 0) { calMonth.m = 11; calMonth.y--; } renderCal(); };
+  $("calNext").onclick = function () { calMonth.m++; if (calMonth.m > 11) { calMonth.m = 0; calMonth.y++; } renderCal(); };
+  $("searchBtn").onclick = openSearch;
+  $("q").addEventListener("input", function () { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
+  $("gear").onclick = function () {
+    var open = !$("panel").classList.contains("show");
+    closeLayers();
+    if (open) { buildPanel(); $("panel").classList.add("show"); $("title").textContent = "Pengaturan"; }
+  };
+  $("entryTitle").addEventListener("input", changed);
+  $("entryBody").addEventListener("input", changed);
+  $("promptNext").onclick = function () { promptIdx = (promptIdx + 1 + Math.floor(Math.random() * 3)) % PROMPTS.length; renderPrompt(); };
+  $("promptText").onclick = function () {
+    var t = $("entryBody"); t.value = PROMPTS[promptIdx % PROMPTS.length] + "\n\n"; t.focus(); changed();
+  };
+  window.addEventListener("blur", flush);
+  fp.bind({ onClose: flush });
+
+  loadCfg();
+  promptIdx = Math.floor(Math.random() * PROMPTS.length);
+  applyCfg(); renderHeader(); renderMood();
+  if (!fp.hasHost) {
+    setStatus("Journal berjalan lewat Featherpaper.");
+  } else {
+    loadDates().then(function () { return loadDay(cur); }).catch(function (e) { setStatus("Gagal memuat: " + e.message); });
+  }
+})();
+</script>
+</body>
+</html>

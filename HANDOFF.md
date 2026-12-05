@@ -252,3 +252,23 @@ Hanya didiskusikan, belum dibuat. Temuan:
 ### Catatan lain
 - Saklar di tab Widget masih mengikuti konfigurasi, bukan proses yang jalan (X pada widget tidak mematikan saklar).
 - `TrySuspend` WebView2 belum dibuat.
+
+
+## Pembaruan 4 Des 2026 (v0.7.0): jembatan host, Rak file, Journal
+**Belum dikompilasi.** Permintaan pengguna: widget tempat memasukkan file (merapikan icon desktop) dan widget Journal. Keputusan: file **dipindahkan** ke folder Rak (desktop bersih); data Journal sebagai file Markdown per hari; tahap pertama ikon berdasarkan jenis file (ikon asli Windows via shell ditunda).
+
+### Yang dikerjakan
+- `src/widget/bridge.rs` (baru, Rust murni std + serde_json + rfd): `root()` = `%USERPROFILE%\Documents\Featherpaper` (cadangan `%APPDATA%\Featherpaper\data`); `call(req, dropped)` menangani `root, list, read, write (atomik via .tmp-fp), delete (hanya md/txt/json), mkdir, rmdir, rename, open/reveal/openDir (explorer.exe), eject (ke Desktop), search, pick (rfd), import, drop`. Semua jalur relatif dan dicek `safe_join` (tanpa `..`, absolut, drive). Sumber impor dicek `src_allowed` (ada, bukan akar drive, bukan induk folder data, bukan SystemRoot/ProgramFiles/ProgramData). Nama bentrok diberi " (2)". Pindah lintas drive: salin lalu hapus.
+- `src/widget/main.rs` (0.7.0): `mod bridge;`; pesan dari halaman berawalan `b|<json>` diproses `handle_bridge` dan dibalas `PostWebMessageAsString` `{id, ok, data|error}`; op `resize` mengubah ukuran jendela (`resize_window`, MoveWindow); op `drop` membaca jalur berkas lewat `dropped_paths` (`ICoreWebView2WebMessageReceivedEventArgs2::AdditionalObjects` + `ICoreWebView2File::Path`). **Bagian ini yang paling mungkin error kompilasi** (nama tipe/metode webview2-com 0.33). Cadangan fungsional: tombol "Tambah file" memakai dialog rfd lewat op `pick` + `import`.
+- `widgets/fp-glass.js`: `fp.call(op, args, files, timeoutMs)`, `fp.hasHost`; `fp-glass.css`: komponen bersama (panel, row, sw, seg, pbtn, toast, modal).
+- `widgets/rak.html` (420x460): papan = subfolder `Rak/<nama>` (ditemukan lewat `list`, jadi tidak bergantung localStorage), tab papan, kotak/daftar, ukuran ikon, urutan, thumbnail gambar lewat `file:///`, klik kanan (Buka/Explorer/Ganti nama/Keluarkan), seret-lepas, pengaturan (termasuk ukuran jendela lewat `resize`). Pesan sekali tentang file dipindahkan (`cfg.noticed`).
+- `widgets/journal.html` (380x500): `Journal/YYYY-MM-DD.md` dengan front matter (`date`, `mood`) + `# Judul` + isi; simpan otomatis 700 ms, kosong = file dihapus; kalender (titik = ada entri), pencarian (op `search`), mood 5 level, streak, ide menulis, pengaturan (ukuran huruf, font, awal minggu, kegelapan kaca, hapus entri).
+- UI: `BUILTIN_WIDGETS` jadi 5 (todo, notes, pomodoro, rak, journal; rak dan journal disimpan di `widgets_on`); preview `rak.png`, `journal.png` (mockup PIL). Versi 0.7.0; README diperbarui.
+- Pengujian: JS lolos `node --check`; Rak dan Journal diuji di Chromium headless dengan host palsu (sistem file di memori): papan (buat, ganti, hapus), tambah file lewat dialog, seret-lepas, keluarkan, simpan/muat/cari/hapus entri Journal, resize. Host asli (Rust) belum diuji.
+
+### Belum dikerjakan / risiko
+- Pemindahan file besar berjalan di thread UI host (jendela widget membeku sebentar); belum ada progres.
+- Ikon asli Windows (exe/lnk) belum ada (butuh ekstraksi ikon shell di host).
+- Tidak ada "Hapus ke Recycle Bin" di Rak (hanya Keluarkan ke Desktop atau hapus lewat Explorer).
+- Pindah file memakai `rename`/salin: pintasan `.lnk` yang menunjuk path relatif bisa rusak kalau dipindah (jarang).
+- Sinkron Google untuk To-do/Catatan masih menunggu keputusan pengguna (lihat bagian v0.6.0).
