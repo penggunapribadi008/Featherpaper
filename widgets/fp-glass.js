@@ -6,10 +6,22 @@
 (function () {
   var q = new URLSearchParams(location.search);
   var blurOn = q.get("blur") !== "0";
+  // Mode pratinjau (?preview=1): dipakai kartu di tab Widget. Halaman hanya TAMPIL: tidak boleh menulis
+  // penyimpanan, tidak mengirim pesan ke program widget, dan memakai data contoh untuk Rak dan Journal.
+  var preview = q.get("preview") === "1";
+  if (preview) {
+    document.documentElement.classList.add("fp-preview");
+    try {
+      Storage.prototype.setItem = function () {};
+      Storage.prototype.removeItem = function () {};
+      Storage.prototype.clear = function () {};
+    } catch (_) {}
+  }
   var fp = window.fp = {
     blurOn: blurOn,
     defaultTint: blurOn ? 45 : 72,
-    post: function (m) { try { window.chrome.webview.postMessage(m); } catch (e) {} },
+    preview: preview,
+    post: function (m) { if (preview) return; try { window.chrome.webview.postMessage(m); } catch (e) {} },
     setTint: function (pct) {
       var v = Math.min(90, Math.max(10, Number(pct) || fp.defaultTint));
       document.documentElement.style.setProperty("--a", String(v / 100));
@@ -63,4 +75,42 @@
       }, timeoutMs || 20000);
     });
   };
+  /* ---- Data contoh untuk pratinjau: Rak dan Journal tampil terisi tanpa menyentuh berkas pengguna ---- */
+  if (preview) {
+    var today = new Date();
+    var p2 = function (n) { return (n < 10 ? "0" : "") + n; };
+    var day = function (off) {
+      var d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - off);
+      return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate());
+    };
+    var entry = function (date, mood, title, body) { return { text: "---\ndate: " + date + "\nmood: " + mood + "\n---\n# " + title + "\n\n" + body + "\n" }; };
+    var fs = { "Rak/Game": { dir: true }, "Rak/Kerja": { dir: true }, "Rak/Stream": { dir: true } };
+    [["Mod", true], ["Wuthering Waves.lnk"], ["Genshin Impact.lnk"], ["Zelda TotK.lnk"], ["Clip stream.mp4"], ["Screenshot.png"], ["Catatan.txt"], ["Musik.mp3"], ["Tools.zip"]].forEach(function (f, i) {
+      fs["Rak/Game/" + f[0]] = { dir: !!f[1], size: 40960 * (i + 3), mtime: i };
+    });
+    fs["Journal/" + day(0) + ".md"] = entry(day(0), 4, "Hari yang tenang", "Hari ini ngoding widget dan minum kopi sambil dengar musik.\nBesok lanjut lagi.");
+    fs["Journal/" + day(1) + ".md"] = entry(day(1), 3, "Biasa saja", "Banyak rapat, tapi sempat jalan sore.");
+    fs["Journal/" + day(2) + ".md"] = entry(day(2), 5, "Hari yang seru", "Stream pertama berjalan lancar.");
+    var children = function (dir) {
+      var out = [], pre = dir + "/";
+      Object.keys(fs).forEach(function (k) {
+        if (k.indexOf(pre) === 0 && k.slice(pre.length).indexOf("/") < 0) {
+          var e = fs[k];
+          out.push({ name: k.slice(pre.length), dir: !!e.dir, size: e.size || 0, mtime: e.mtime || 0, abs: "C:\\contoh\\" + k.replace(/\//g, "\\") });
+        }
+      });
+      return out;
+    };
+    fp.call = function (op, args) {
+      var p = (args && args.path) || "";
+      return new Promise(function (res) {
+        setTimeout(function () {
+          if (op === "list") res({ entries: children(p), abs: "C:\\contoh" });
+          else if (op === "read") res({ text: fs[p] && fs[p].text != null ? fs[p].text : null });
+          else if (op === "search") res({ hits: [] });
+          else res({});
+        }, 0);
+      });
+    };
+  }
 })();

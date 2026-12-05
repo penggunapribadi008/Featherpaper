@@ -1,4 +1,4 @@
-// Featherpaper widget host 0.7.0
+// Featherpaper widget host 0.8.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
@@ -33,8 +33,9 @@ use std::sync::OnceLock;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    take_pwstr, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler,
+    take_pwstr, CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -42,7 +43,9 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CreateStreamOnHGlobal, IStream, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -60,6 +63,7 @@ const TIMER_COVER: usize = 2;
 const TIMER_TICK: usize = 3;
 const TIMER_BEEP: usize = 4;
 const TIMER_TRAY: usize = 5;
+const TIMER_PREVIEW: usize = 6;
 
 /// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
 const TOLERANCE: i32 = 2;
@@ -84,6 +88,12 @@ static ROUND_R: AtomicI32 = AtomicI32::new(0);
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static BEEPS_LEFT: AtomicU32 = AtomicU32::new(0);
 static BEEP_CODE: AtomicU32 = AtomicU32::new(0x40);
+/// Mode pratinjau: widget dijalankan di jendela tersembunyi dan dipotret berkala ke berkas PNG
+/// (dipakai kartu di tab Widget). Pesan dari halaman, alarm, dan penyimpanan posisi dimatikan.
+static PREVIEW: AtomicBool = AtomicBool::new(false);
+static PREVIEW_OUT: OnceLock<PathBuf> = OnceLock::new();
+static PREVIEW_TICKS: AtomicU32 = AtomicU32::new(0);
+static CAPTURING: AtomicBool = AtomicBool::new(false);
 static ICON_ADDED: AtomicBool = AtomicBool::new(false);
 static ALARM: Mutex<Option<Alarm>> = Mutex::new(None);
 
@@ -521,6 +531,69 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     }
 }
 
+// ---------------------------------------------------------------------------
+// Mode pratinjau: potret halaman widget ke PNG tiap 500 ms selama UI masih "hidup"
+// (UI memperbarui berkas `alive` di folder yang sama; kalau berhenti, proses ini keluar sendiri).
+// ---------------------------------------------------------------------------
+
+fn preview_alive() -> bool {
+    let Some(out) = PREVIEW_OUT.get() else { return true };
+    let alive = out.parent().map(|d| d.join("alive")).unwrap_or_default();
+    match std::fs::metadata(&alive).and_then(|m| m.modified()) {
+        Ok(t) => t.elapsed().map_or(true, |e| e.as_secs() < 8),
+        Err(_) => false,
+    }
+}
+
+unsafe fn read_stream(stream: &IStream) -> Option<Vec<u8>> {
+    let mut stat = STATSTG::default();
+    stream.Stat(&mut stat, STATFLAG_NONAME).ok()?;
+    let len = stat.cbSize as usize;
+    if len == 0 || len > 32 * 1024 * 1024 {
+        return None;
+    }
+    stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+    let mut buf = vec![0u8; len];
+    let mut read: u32 = 0;
+    let hr = stream.Read(buf.as_mut_ptr() as *mut core::ffi::c_void, len as u32, Some(&mut read));
+    if hr.is_err() {
+        return None;
+    }
+    buf.truncate(read as usize);
+    Some(buf)
+}
+
+unsafe fn capture_preview() {
+    if CAPTURING.swap(true, Ordering::Relaxed) {
+        return; // pemotretan sebelumnya belum selesai
+    }
+    if let Some(out) = PREVIEW_OUT.get() {
+        let webview = CTRL.with(|c| c.borrow().as_ref().and_then(|ctrl| ctrl.CoreWebView2().ok()));
+        if let Some(wv) = webview {
+            if let Ok(stream) = CreateStreamOnHGlobal(HGLOBAL::default(), true) {
+                let target = stream.clone();
+                let done = CapturePreviewCompletedHandler::wait_for_async_operation(
+                    Box::new(move |handler| {
+                        wv.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &target, &handler)
+                            .map_err(webview2_com::Error::WindowsError)
+                    }),
+                    Box::new(|error_code| error_code),
+                );
+                if done.is_ok() {
+                    if let Some(bytes) = read_stream(&stream) {
+                        // Tulis ke berkas sementara lalu ganti nama supaya UI tidak pernah membaca berkas setengah jadi.
+                        let tmp = out.with_extension("tmp");
+                        if std::fs::write(&tmp, &bytes).is_ok() {
+                            let _ = std::fs::rename(&tmp, out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CAPTURING.store(false, Ordering::Relaxed);
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => {
@@ -586,6 +659,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = KillTimer(hwnd, TIMER_TRAY);
                     remove_balloon_icon(hwnd);
                 }
+                TIMER_PREVIEW => {
+                    if !preview_alive() {
+                        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    } else if PREVIEW_TICKS.fetch_add(1, Ordering::Relaxed) >= 3 {
+                        // 3 tik pertama (sekitar 1,5 detik) dilewati supaya halaman sempat termuat.
+                        capture_preview();
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -595,7 +676,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_DESTROY => {
-            if PARENT.load(Ordering::Relaxed) == 0 {
+            if PARENT.load(Ordering::Relaxed) == 0 && !PREVIEW.load(Ordering::Relaxed) {
                 save_pos(hwnd);
                 remove_balloon_icon(hwnd);
             }
@@ -641,6 +722,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::args().nth(1).unwrap_or_else(|| "todo".into());
     let _ = NAME.set(name.clone());
     let wallpaper_mode = name == "wallpaper";
+    // Mode pratinjau: `featherpaper-widget.exe <nama> --preview <berkas.png>`.
+    let preview_out: Option<PathBuf> = if !wallpaper_mode && std::env::args().nth(2).as_deref() == Some("--preview") {
+        std::env::args().nth(3).map(PathBuf::from)
+    } else {
+        None
+    };
+    let preview = preview_out.is_some();
+    if let Some(out) = &preview_out {
+        let _ = PREVIEW_OUT.set(out.clone());
+        PREVIEW.store(true, Ordering::Relaxed);
+    }
 
     let exe_dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let (html, parent_raw): (PathBuf, isize) = if wallpaper_mode {
@@ -675,7 +767,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let meta_size = meta_content(&html_text, "fp-size").and_then(|t| parse_size(&t));
     let blur = glass && blur_enabled();
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
-    let file_url = if glass {
+    let file_url = if preview {
+        // Halaman tahu ia sedang dipratinjau (?preview=1): latar contoh, data contoh, tanpa menulis apa pun.
+        format!("{file_url}?blur=1&preview=1")
+    } else if glass {
         format!("{file_url}?blur={}", if blur { 1 } else { 0 })
     } else {
         file_url
@@ -689,7 +784,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _guard = if wallpaper_mode {
             None
         } else {
-            let mutex_name = HSTRING::from(format!("Local\\FeatherpaperWidget-{name}"));
+            let mutex_name = HSTRING::from(if preview {
+                format!("Local\\FeatherpaperPreview-{name}")
+            } else {
+                format!("Local\\FeatherpaperWidget-{name}")
+            });
             let g = CreateMutexW(None, false, &mutex_name);
             if windows::Win32::Foundation::GetLastError() == ERROR_ALREADY_EXISTS {
                 return Ok(());
@@ -749,10 +848,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Jaga supaya tidak keluar dari desktop virtual (misalnya monitor dicabut).
         x = x.clamp(vx, (vx + sw - 80).max(vx));
         y = y.clamp(vy, (vy + sh - 80).max(vy));
+        if preview {
+            // Pratinjau: jendela di luar layar (kiri desktop virtual), tidak mengganggu pengguna.
+            x = vx - ww - 400;
+            y = vy;
+        }
 
-        let title = HSTRING::from(format!("FeatherpaperWidget-{name}"));
+        let title = HSTRING::from(if preview {
+            format!("FeatherpaperPreview-{name}")
+        } else {
+            format!("FeatherpaperWidget-{name}")
+        });
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            if preview { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else { WS_EX_TOOLWINDOW },
             w!("FeatherpaperWidget"),
             &title,
             WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
@@ -774,7 +882,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &pref as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
-            if glass {
+            if glass && !preview {
                 if blur {
                     enable_blur(hwnd);
                 }
@@ -851,6 +959,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
                 let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 });
             }
+        } else if preview {
+            // Pratinjau: latar gelap solid; halaman melukis latar contoh sendiri.
+            if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
+                let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 40, G: 46, B: 70 });
+            }
         } else if glass {
             // Widget kaca: latar WebView2 bening supaya blur jendela terlihat.
             if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
@@ -867,7 +980,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let mut msg = PWSTR::null();
                     if args.TryGetWebMessageAsString(&mut msg).is_ok() {
                         let text = take_pwstr(msg);
-                        if text == "drag" {
+                        if PREVIEW.load(Ordering::Relaxed) {
+                            // Pratinjau hanya menampilkan: semua pesan dari halaman diabaikan.
+                        } else if text == "drag" {
                             let _ = ReleaseCapture();
                             SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
                         } else if text == "close" {
@@ -910,7 +1025,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         webview.Navigate(&HSTRING::from(url))?;
         CTRL.with(|c| *c.borrow_mut() = Some(controller));
 
-        if !wallpaper_mode {
+        if preview {
+            let _ = SetTimer(hwnd, TIMER_PREVIEW, 500, None);
+        } else if !wallpaper_mode {
             // Deteksi tertutup fullscreen berbasis event (ganti jendela aktif, minimize, pindah, tampil/sembunyi, cloak).
             MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
             let ranges = [

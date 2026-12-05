@@ -212,6 +212,30 @@ fn start_widget(name: &str) -> Result<(), String> {
 }
 
 /// Tutup widget: minta berhenti dengan rapi dulu, paksa kalau tidak mau. Jalan di thread terpisah.
+/// Folder sementara untuk pratinjau langsung (PNG hasil potretan program widget + berkas `alive`).
+fn preview_dir() -> PathBuf {
+    std::env::temp_dir().join("FeatherpaperPreview")
+}
+
+/// Jalankan program widget dalam mode pratinjau: ia memotret widget sungguhan ke PNG tiap 0,5 detik
+/// selama berkas `alive` di folder pratinjau terus diperbarui. Aman dipanggil berulang (satu proses per widget).
+fn start_preview(name: &str) {
+    let exe = widget_exe();
+    if !exe.exists() {
+        return;
+    }
+    let out = preview_dir().join(format!("{name}.png"));
+    let _ = Command::new(exe)
+        .arg(name)
+        .arg("--preview")
+        .arg(out)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 fn stop_widget(name: String) {
     std::thread::spawn(move || {
         let filter = format!("WINDOWTITLE eq FeatherpaperWidget-{name}");
@@ -1580,6 +1604,11 @@ struct App {
     widgets: Vec<WidgetInfo>,
     widget_thumbs: HashMap<String, Thumb>,
     widgets_scanned: bool,
+    /// Pratinjau langsung: kapan terakhir berkas `alive` ditulis, kapan terakhir PNG dicek, dan waktu ubah tiap PNG.
+    preview_beat: Instant,
+    preview_check: Instant,
+    preview_stamp: HashMap<String, std::time::SystemTime>,
+    previews_spawned: bool,
 }
 
 fn decode_icon() -> (Vec<u8>, usize, usize) {
@@ -1697,6 +1726,10 @@ impl App {
             widgets: Vec::new(),
             widget_thumbs: HashMap::new(),
             widgets_scanned: false,
+            preview_beat: Instant::now() - Duration::from_secs(10),
+            preview_check: Instant::now() - Duration::from_secs(10),
+            preview_stamp: HashMap::new(),
+            previews_spawned: false,
         };
         app.migrate();
         app
@@ -2077,6 +2110,7 @@ impl App {
             if resp.clicked() {
                 if *page == Page::Widgets && self.page != Page::Widgets {
                     self.widgets_scanned = false; // daftar dibaca ulang tiap halaman dibuka
+                    self.previews_spawned = false; // dan proses pratinjau dijalankan lagi
                 }
                 self.page = *page;
             }
@@ -2599,19 +2633,53 @@ impl App {
         self.widgets = scan_widgets();
         self.widgets_scanned = true;
         self.widget_thumbs.clear();
-        for w in &self.widgets {
-            let Some(pv) = &w.preview else { continue };
-            let Ok(bytes) = std::fs::read(pv) else { continue };
-            let Ok(img) = image::load_from_memory(&bytes) else { continue };
-            let img = img.to_rgba8();
-            let (iw, ih) = (img.width() as usize, img.height() as usize);
-            let tex = self.ctx.load_texture(
-                format!("wg-{}", w.name),
-                egui::ColorImage::from_rgba_unmultiplied([iw, ih], img.as_raw()),
-                egui::TextureOptions::LINEAR,
-            );
-            self.widget_thumbs.insert(w.name.clone(), (tex, iw as f32, ih as f32));
+        self.preview_stamp.clear();
+        self.previews_spawned = false; // widget baru ikut dipratinjau
+    }
+
+    /// Pratinjau langsung: jaga proses pratinjau tetap hidup dan muat PNG terbarunya jadi tekstur kartu.
+    fn refresh_previews(&mut self, ctx: &egui::Context) {
+        let dir = preview_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        // Detak jantung: proses pratinjau keluar sendiri kalau berkas ini berhenti diperbarui (tab ditutup, UI mati).
+        if self.preview_beat.elapsed() >= Duration::from_secs(1) {
+            let _ = std::fs::write(dir.join("alive"), "1");
+            self.preview_beat = Instant::now();
         }
+        if !self.previews_spawned {
+            let _ = std::fs::write(dir.join("alive"), "1");
+            self.preview_beat = Instant::now();
+            for w in &self.widgets {
+                start_preview(&w.name);
+            }
+            self.previews_spawned = true;
+        }
+        if self.preview_check.elapsed() >= Duration::from_millis(400) {
+            self.preview_check = Instant::now();
+            for w in &self.widgets {
+                let path = dir.join(format!("{}.png", w.name));
+                let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
+                if self.preview_stamp.get(&w.name) == Some(&modified) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else { continue };
+                let Ok(img) = image::load_from_memory(&bytes) else { continue };
+                let img = img.to_rgba8();
+                let (iw, ih) = (img.width() as usize, img.height() as usize);
+                let color = egui::ColorImage::from_rgba_unmultiplied([iw, ih], img.as_raw());
+                match self.widget_thumbs.get_mut(&w.name) {
+                    Some((tex, tw, th)) if *tw as usize == iw && *th as usize == ih => {
+                        tex.set(color, egui::TextureOptions::LINEAR);
+                    }
+                    _ => {
+                        let tex = ctx.load_texture(format!("wg-{}", w.name), color, egui::TextureOptions::LINEAR);
+                        self.widget_thumbs.insert(w.name.clone(), (tex, iw as f32, ih as f32));
+                    }
+                }
+                self.preview_stamp.insert(w.name.clone(), modified);
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 
     fn import_widget_file(&mut self) {
@@ -2656,7 +2724,8 @@ impl App {
         if !self.widgets_scanned {
             self.rescan_widgets();
         }
-        self.page_header(ui, Ic::Grid, "Widget", "Pasang widget ke desktop. Nyalakan dengan saklar di kartunya.", false);
+        self.refresh_previews(&ui.ctx().clone());
+        self.page_header(ui, Ic::Grid, "Widget", "Pasang widget ke desktop. Pratinjau di kartu tampil langsung dari widget aslinya.", false);
         ui.add_space(6.0);
 
         let p = ui.painter().clone();
@@ -2740,9 +2809,15 @@ impl App {
                     let sc = (img.width() / *tw).min(img.height() / *th);
                     let dr = Rect::from_center_size(img.center(), vec2(*tw * sc, *th * sc));
                     p.image(tex.id(), dr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    // Penanda bahwa gambar ini langsung dari widget yang sedang berjalan.
+                    let badge = Rect::from_min_size(img.min + vec2(8.0, 8.0), vec2(72.0, 20.0));
+                    p.rect_filled(badge, 10.0, a(Color32::BLACK, 120));
+                    p.circle_filled(badge.left_center() + vec2(11.0, 0.0), 3.5, CORAL);
+                    p.text(pos2(badge.left() + 21.0, badge.center().y), Align2::LEFT_CENTER, "Langsung", f(11.0), Color32::WHITE);
                 } else {
                     draw_icon(&p, img.center() - vec2(0.0, 10.0), 30.0, Ic::Grid, SUBTLE);
-                    p.text(img.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Tanpa preview", f(12.0), SUBTLE);
+                    let msg = if widget_exe().exists() { "Memuat pratinjau..." } else { "Tanpa pratinjau" };
+                    p.text(img.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, msg, f(12.0), SUBTLE);
                 }
 
                 // Judul dan deskripsi.

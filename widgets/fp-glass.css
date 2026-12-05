@@ -57,3 +57,8 @@ html, body { height: 100%; background: transparent; color: var(--fg); font: 14px
 .modal h3 { font-size: 14px; margin-bottom: 10px; }
 .modal .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .modal .acts .btn { padding: 8px 14px; }
+
+/* ---- Mode pratinjau (?preview=1): latar contoh bergaya wallpaper supaya kaca terlihat seperti di desktop ---- */
+html.fp-preview { background: linear-gradient(135deg, #46557f 0%, #7b87c2 100%); }
+html.fp-preview::before { content: ""; position: fixed; width: 220px; height: 220px; border-radius: 50%; left: -70px; bottom: -90px; background: #6270a0; z-index: -1; }
+html.fp-preview::after { content: ""; position: fixed; width: 150px; height: 150px; border-radius: 50%; right: -30px; top: -40px; background: #34406a; z-index: -1; }

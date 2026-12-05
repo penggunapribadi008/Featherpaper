@@ -272,3 +272,18 @@ Hanya didiskusikan, belum dibuat. Temuan:
 - Tidak ada "Hapus ke Recycle Bin" di Rak (hanya Keluarkan ke Desktop atau hapus lewat Explorer).
 - Pindah file memakai `rename`/salin: pintasan `.lnk` yang menunjuk path relatif bisa rusak kalau dipindah (jarang).
 - Sinkron Google untuk To-do/Catatan masih menunggu keputusan pengguna (lihat bagian v0.6.0).
+
+
+## Pembaruan 5 Des 2026 (v0.8.0): pratinjau widget langsung (bukan PNG)
+**Belum dikompilasi.** Permintaan pengguna: thumbnail di kartu jangan pakai PNG, tapi widget realtime. Karena UI egui tidak bisa merender HTML, dipilih pendekatan "potret berkala": host menjalankan widget sungguhan di jendela tersembunyi, memotret ke PNG tiap 500 ms, UI memuat ulang teksturnya. (Alternatif yang ditolak: jendela anak WebView2 di atas tiap kartu: bermasalah dengan scroll/clipping dan lintas proses.)
+
+### Yang dikerjakan
+- Host (0.8.0): `featherpaper-widget.exe <nama> --preview <berkas.png>`. Mutex `Local\FeatherpaperPreview-<nama>`, judul jendela `FeatherpaperPreview-<nama>`, jendela di luar layar (kiri desktop virtual, `WS_EX_NOACTIVATE`), URL `?blur=1&preview=1`, latar WebView2 solid gelap, tanpa blur/region/hook/alarm/jembatan/penyimpanan posisi. Timer 500 ms (`TIMER_PREVIEW`): 3 tik pertama dilewati; `capture_preview()` memakai `CapturePreviewCompletedHandler::wait_for_async_operation` + `CreateStreamOnHGlobal` + `read_stream` (Stat/Seek/Read), tulis `.tmp` lalu rename (atomik). Keluar sendiri kalau berkas `alive` di folder PNG tidak diperbarui selama 8 detik (`preview_alive`). Semua pesan dari halaman diabaikan saat `PREVIEW` aktif.
+- UI: `preview_dir()` = `%TEMP%\FeatherpaperPreview`; `start_preview(name)` (idempoten); `refresh_previews()` dipanggil dari `widgets_page`: tulis `alive` tiap 1 detik, jalankan pratinjau saat tab dibuka atau daftar dibaca ulang (`previews_spawned`), cek mtime PNG tiap 400 ms dan perbarui tekstur (`tex.set`), `request_repaint_after(500ms)`. Kartu menampilkan penanda "Langsung"; sebelum PNG pertama tiba: "Memuat pratinjau...". PNG statis tidak dipakai lagi (`widgets/*.png` dihapus; hapus juga yang masih ada di repo).
+- `fp-glass.js`: `fp.preview`; saat `?preview=1`: kelas `fp-preview` di `<html>` (latar wallpaper contoh dari `fp-glass.css`), `Storage.setItem/removeItem/clear` dijadikan no-op (pratinjau tidak boleh menimpa data asli), `fp.post` no-op, dan `fp.call` diganti data contoh (Rak: papan Game/Kerja/Stream dan 9 item; Journal: 3 entri). To-do, Catatan, dan Pomodoro menampilkan data ASLI dari localStorage (read-only), jadi timer yang sedang berjalan terlihat berjalan di kartu.
+- Pengujian: semua halaman dibuka dengan `?preview=1` di Chromium headless: tanpa error, tanpa pesan ke host, `setItem` tidak berefek, Rak/Journal tampil dengan data contoh. Pemotretan native (CapturePreview dari jendela di luar layar) belum teruji.
+
+### Risiko / yang perlu dicek di Windows
+- `CapturePreview` dari jendela di luar layar bisa menghasilkan gambar kosong kalau WebView2 menganggapnya tersembunyi/tertutup. Kalau kartu tetap "Memuat pratinjau...", cek apakah `%TEMP%\FeatherpaperPreview\<nama>.png` terbentuk. Cadangan: posisikan jendela di layar dengan `WS_EX_LAYERED` alfa mendekati 0.
+- Nama tipe `CapturePreviewCompletedHandler`/`wait_for_async_operation` (dua argumen) berdasarkan pola handler lain; bisa perlu penyesuaian saat kompilasi.
+- Tiap widget memakai satu proses pratinjau selama tab terbuka (RAM tambahan); jumlah widget banyak akan terasa.

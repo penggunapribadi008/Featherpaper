@@ -36,7 +36,7 @@ Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.
 
 Buka tab **Widget**: setiap widget punya kartu dengan preview. Nyalakan atau matikan dengan saklarnya; posisi widget diingat. Bawaan (semuanya berlatar kaca): To-do, Catatan cepat, Pomodoro, **Rak file**, dan **Journal**.
 
-**Menambah widget sendiri:** klik **Tambah widget** (pilih satu file `.html`) atau **Dari folder** (folder berisi `index.html`, aset lain, dan `preview.png` opsional). Widget disalin ke `%APPDATA%\Featherpaper\widgets\user` sehingga tidak hilang saat update. Widget buatan sendiri bisa dihapus dari kartunya. Tombol **Buka folder widget** membuka folder itu. Untuk satu file `.html`, gambar preview opsional adalah file `.png` dengan nama sama di sampingnya.
+**Menambah widget sendiri:** klik **Tambah widget** (pilih satu file `.html`) atau **Dari folder** (folder berisi `index.html` dan aset lain). Widget disalin ke `%APPDATA%\Featherpaper\widgets\user` sehingga tidak hilang saat update. Widget buatan sendiri bisa dihapus dari kartunya. Tombol **Buka folder widget** membuka folder itu. Pratinjau di kartu tidak memakai gambar: ia dipotret langsung dari widget aslinya (lihat di bawah).
 
 Tanda di dalam file widget (tag `<meta>` di `<head>`):
 
@@ -54,6 +54,8 @@ Halaman widget bisa memanggil `window.chrome.webview.postMessage("drag")` (geser
 **Journal:** satu entri per hari dengan judul, isi, dan suasana hati, kalender dengan titik di hari yang ada entrinya, pencarian di semua entri, hitungan entri dan hari beruntun, serta ide menulis. Tiap hari disimpan sebagai file Markdown di `Dokumen\Featherpaper\Journal\TAHUN-BULAN-HARI.md` (disimpan otomatis), jadi bisa dibuka dan dicadangkan dengan alat lain.
 
 **Jembatan ke program widget** (untuk widget buatan sendiri; file bernama fp-glass.js menyediakannya): `fp.call(op, args)` mengembalikan Promise. Jalur selalu relatif terhadap `Dokumen\Featherpaper`. Perintah: `root`, `list`, `read`, `write`, `delete` (hanya .md/.txt/.json), `mkdir`, `rmdir` (folder kosong), `rename`, `open`, `reveal`, `openDir`, `eject` (kembalikan ke Desktop), `search`, `pick` (dialog pilih berkas), `import` (pindahkan berkas ke folder), `drop` (kirim `dataTransfer.files`), `resize` (ubah ukuran jendela).
+
+**Pratinjau langsung:** saat tab Widget terbuka, tiap widget dijalankan sungguhan di jendela tersembunyi dan dipotret sekitar dua kali per detik, jadi kartu menampilkan widget yang bergerak (timer berjalan, jam berubah) tanpa gambar statis. Pratinjau hanya menampilkan: tidak menulis data, tidak membunyikan alarm, dan Rak serta Journal memakai data contoh. Widget buatan sendiri dapat mengenali mode ini lewat `fp.preview` (atau `?preview=1` di alamat halaman) dan otomatis memakai latar contoh dari `fp-glass.css`. Proses pratinjau berhenti sendiri beberapa detik setelah tab Widget ditinggalkan. Selama tab terbuka, pratinjau memakai tambahan RAM sekitar satu WebView2 per widget.
 
 Widget bawaan memakai `fp-glass.css` dan `fp-glass.js` (gaya kaca, geser, tutup, kegelapan kaca). Widget buatan sendiri boleh menyalin kedua berkas itu ke foldernya dan memakainya dengan `<link rel="stylesheet" href="fp-glass.css">` dan `<script src="fp-glass.js"></script>` (gunakan "Dari folder").
 
