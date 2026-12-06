@@ -1,4 +1,4 @@
-// Featherpaper widget host 0.8.0
+// Featherpaper widget host 0.9.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
@@ -53,6 +53,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod bridge;
+#[cfg(feature = "dock")]
+mod icons;
 
 static NAME: OnceLock<String> = OnceLock::new();
 /// Mode wallpaper: HWND jendela wall milik engine (0 = mode widget biasa).
@@ -91,6 +93,8 @@ static BEEP_CODE: AtomicU32 = AtomicU32::new(0x40);
 /// Mode pratinjau: widget dijalankan di jendela tersembunyi dan dipotret berkala ke berkas PNG
 /// (dipakai kartu di tab Widget). Pesan dari halaman, alarm, dan penyimpanan posisi dimatikan.
 static PREVIEW: AtomicBool = AtomicBool::new(false);
+/// Widget selalu di atas (Dock): disembunyikan saat monitornya tertutup aplikasi fullscreen.
+static TOPMOST: AtomicBool = AtomicBool::new(false);
 static PREVIEW_OUT: OnceLock<PathBuf> = OnceLock::new();
 static PREVIEW_TICKS: AtomicU32 = AtomicU32::new(0);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -322,6 +326,9 @@ unsafe fn update_cover(hwnd: HWND) {
     let _ = EnumWindows(Some(scan_cb), LPARAM(&mut ctx as *mut Scan as isize));
     if COVERED.swap(ctx.covered, Ordering::Relaxed) != ctx.covered {
         let visible = !ctx.covered;
+        if TOPMOST.load(Ordering::Relaxed) {
+            let _ = ShowWindow(hwnd, if ctx.covered { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
         CTRL.with(|c| {
             if let Some(ctrl) = c.borrow().as_ref() {
                 let _ = ctrl.SetIsVisible(visible);
@@ -494,14 +501,58 @@ unsafe fn dropped_paths(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<
 }
 
 /// Ubah ukuran jendela widget (dalam piksel 96-DPI), posisi kiri-atas tetap.
-unsafe fn resize_window(hwnd: HWND, w: i32, h: i32) {
+/// Ubah ukuran jendela widget (piksel 96-DPI) dan, kalau diminta, tempatkan di area kerja monitor:
+/// mode 1 = tengah bawah (di atas taskbar, jarak `margin`), mode 2 = tengah layar, 0 = posisi kiri-atas tetap.
+unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
     let scale = GetDpiForSystem() as f32 / 96.0;
-    let pw = (w.clamp(200, 1400) as f32 * scale) as i32;
-    let ph = (h.clamp(160, 1400) as f32 * scale) as i32;
+    let pw = (w.clamp(60, 3000) as f32 * scale) as i32;
+    let ph = (h.clamp(30, 1600) as f32 * scale) as i32;
     let mut r = RECT::default();
-    if GetWindowRect(hwnd, &mut r).is_ok() {
-        let _ = MoveWindow(hwnd, r.left, r.top, pw, ph, true);
+    if GetWindowRect(hwnd, &mut r).is_err() {
+        return;
     }
+    let (mut x, mut y) = (r.left, r.top);
+    if mode != 0 {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO::default();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let wa = mi.rcWork;
+            x = wa.left + ((wa.right - wa.left) - pw) / 2;
+            y = if mode == 1 {
+                wa.bottom - ph - (margin.max(0) as f32 * scale) as i32
+            } else {
+                wa.top + ((wa.bottom - wa.top) - ph) / 2
+            };
+        }
+    }
+    let _ = MoveWindow(hwnd, x, y, pw, ph, true);
+}
+
+/// Menu klik kanan native di dekat kursor. Hasil: {"id": nomor item yang dipilih, 0 = batal}.
+unsafe fn show_menu(hwnd: HWND, req: &serde_json::Value) -> serde_json::Value {
+    let Ok(menu) = CreatePopupMenu() else {
+        return serde_json::json!({ "id": 0 });
+    };
+    if let Some(items) = req.get("items").and_then(|v| v.as_array()) {
+        for it in items {
+            if it.get("sep").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                continue;
+            }
+            let id = it.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let label = it.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            if id > 0 {
+                let _ = AppendMenuW(menu, MF_STRING, id, &HSTRING::from(label));
+            }
+        }
+    }
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(hwnd); // supaya menu tertutup saat klik di luar
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None);
+    let _ = DestroyMenu(menu);
+    serde_json::json!({ "id": cmd.0 })
 }
 
 unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICoreWebView2WebMessageReceivedEventArgs, js: &str) {
@@ -514,9 +565,17 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     let result: Result<serde_json::Value, String> = if op == "resize" {
         let w = req.get("w").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         let h = req.get("h").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        resize_window(hwnd, w, h);
+        let mode = match req.get("place").and_then(|v| v.as_str()).unwrap_or("") {
+            "bottom-center" => 1,
+            "center" => 2,
+            _ => 0,
+        };
+        let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
+        place_window(hwnd, w, h, mode, margin);
         Ok(serde_json::json!({}))
-    } else if op == "drop" {
+    } else if op == "menu" && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
+        Ok(show_menu(hwnd, &req))
+    } else if op == "drop" || op == "dropPaths" {
         let dropped = dropped_paths(args);
         bridge::call(&req, &dropped)
     } else {
@@ -765,6 +824,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let html_text = std::fs::read_to_string(&html).unwrap_or_default();
     let glass = !wallpaper_mode && html_text.contains("name=\"fp-glass\"");
     let meta_size = meta_content(&html_text, "fp-size").and_then(|t| parse_size(&t));
+    // Izin dan penempatan dari <meta>: fp-perm="launch", fp-topmost="1", fp-anchor="bottom-center|center", fp-margin.
+    let perm_launch = !preview
+        && meta_content(&html_text, "fp-perm").map_or(false, |t| t.split(',').any(|x| x.trim() == "launch"));
+    bridge::ALLOW_LAUNCH.store(perm_launch, Ordering::Relaxed);
+    let topmost = !preview && !wallpaper_mode && meta_content(&html_text, "fp-topmost").as_deref() == Some("1");
+    TOPMOST.store(topmost, Ordering::Relaxed);
+    let anchor_mode = if preview {
+        0
+    } else {
+        match meta_content(&html_text, "fp-anchor").as_deref() {
+            Some("bottom-center") => 1,
+            Some("center") => 2,
+            _ => 0,
+        }
+    };
+    let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let blur = glass && blur_enabled();
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let file_url = if preview {
@@ -882,6 +957,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &pref as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+            if anchor_mode != 0 {
+                place_window(hwnd, bw, bh, anchor_mode, anchor_margin);
+            }
+            if topmost {
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
             if glass && !preview {
                 if blur {
                     enable_blur(hwnd);

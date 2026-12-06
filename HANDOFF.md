@@ -287,3 +287,28 @@ Hanya didiskusikan, belum dibuat. Temuan:
 - `CapturePreview` dari jendela di luar layar bisa menghasilkan gambar kosong kalau WebView2 menganggapnya tersembunyi/tertutup. Kalau kartu tetap "Memuat pratinjau...", cek apakah `%TEMP%\FeatherpaperPreview\<nama>.png` terbentuk. Cadangan: posisikan jendela di layar dengan `WS_EX_LAYERED` alfa mendekati 0.
 - Nama tipe `CapturePreviewCompletedHandler`/`wait_for_async_operation` (dua argumen) berdasarkan pola handler lain; bisa perlu penyesuaian saat kompilasi.
 - Tiap widget memakai satu proses pratinjau selama tab terbuka (RAM tambahan); jumlah widget banyak akan terasa.
+
+
+## Pembaruan 5 Des 2026 (v0.9.0): Dock tahap 1 (isi file/app dengan ikon asli)
+**Belum dikompilasi.** Permintaan pengguna: Dock seperti Poni yang bisa diisi file/app supaya icon desktop tidak berantakan, plus bagian taskbar; ikon tray harus seperti punya Poni (klik kiri/kanan, menu muncul di dekat kursor, kisi ikon bergaya Dock, tiga ukuran). Keluhan pada Poni: pengguna memakai Windows 10, logo Start di tengah tetapi menu Start Windows muncul di ujung kiri. Penyebab: di Windows 10 menu Start selalu terbuka dari sudut kiri bawah (tempat taskbar asli). Solusi yang dijelaskan: Menu Mulai buatan sendiri (di tengah, di atas Dock, dengan tombol "Buka Start asli") atau tombol Start di kiri.
+
+### Rencana bertahap (disetujui pengguna, poin 3 mengikuti Poni)
+1. **Dock isi file/app** (versi ini): taskbar Windows tidak disentuh.
+2. **Taskbar:** aplikasi yang sedang terbuka (titik penanda, klik fokus/minimize), jam dan tanggal, Menu Mulai sendiri (tombol Windows), taskbar Windows disembunyikan (dipulihkan otomatis saat keluar atau saat Featherpaper dibuka lagi), area kerja dicadangkan (AppBar) supaya jendela tidak menutupi Dock.
+3. **Ikon tray** ala Poni. Teknik yang diperkirakan di Windows 10: baca tombol `ToolbarWindow32` di `Shell_TrayWnd > TrayNotifyWnd > SysPager` (dan overflow) lewat TB_GETBUTTON + ReadProcessMemory (TRAYDATA: hwnd, uID, uCallbackMessage, hIcon), gambar ikon di Dock, teruskan klik lewat PostMessage ke callback ikon. Rapuh dan bergantung versi Windows; dikerjakan terakhir.
+
+### Yang dikerjakan di v0.9.0
+- `Cargo.toml`: versi 0.9.0, fitur `dock = ["widgets"]`. Workflow: langkah widget mencoba `--features widgets,dock` dulu; kalau gagal, error dicatat (Annotations + Summary "dengan Dock") lalu membangun ulang tanpa Dock supaya widget lain tetap terpasang.
+- `src/widget/icons.rs` (hanya dengan fitur `dock`): `save_icon_png` memakai `IShellItemImageFactory` (`SHCreateItemFromParsingName`, `GetImage` SIIGBF_ICONONLY|BIGGERSIZEOK) -> HBITMAP -> `GetDIBits` 32bpp -> RGBA (heuristik premultiplied, alfa nol semua = buram) -> PNG via crate `image`. Risiko: tanda panah overlay pada ikon `.lnk`; kalau muncul, selesaikan target pintasan via `IShellLinkW` dan ambil ikon target.
+- `src/widget/bridge.rs`: izin `ALLOW_LAUNCH` (dari meta `fp-perm="launch"`, hanya mode normal, bukan pratinjau). Perintah baru: `launch` (explorer.exe, hanya berkas yang ada atau http/https), `revealAbs`, `openWidget` (menjalankan widget lain dari exe yang sama), `desktop` (Desktop pengguna/OneDrive/umum), `apps` (pintasan Start Menu, rekursif kedalaman 4), `icon` (cache PNG di `Dokumen\Featherpaper\Dock\icons`, kunci FNV dari jalur+ukuran+mtime), `dropPaths` (jalur berkas yang diseret tanpa memindahkan, plus penanda `desktop`).
+- `src/widget/main.rs` (0.9.0): `place_window` (menggantikan `resize_window`; `place` = `bottom-center`/`center`, `margin`), `show_menu` (menu popup native via `TrackPopupMenu`, op `menu`, hanya dengan izin launch), meta `fp-topmost` (HWND_TOPMOST; `update_cover` menyembunyikan jendela saat monitor tertutup fullscreen), `fp-anchor`, `fp-margin`.
+- `widgets/dock.html` (420x92, anchor bottom-center, topmost, glass): data di `Dock/dock.json` (`items` [{p,n}] + `cfg` {size, zoom, tint, margin, moveDesktop}); ikon lewat op `icon` (huruf berwarna sebagai cadangan); klik = `launch`; seret = urutkan; klik kanan = menu native; efek membesar; seret file = `dropPaths`, item dari Desktop dipindahkan lewat `import` ke `Dock/Berkas` (kalau `moveDesktop`); polling `Dock/dock.json` tiap 1,5 detik untuk perubahan dari jendela pengelola; jendela diubah ukuran sesuai jumlah ikon.
+- `widgets/dock-manager.html` (460x580, anchor center): tab Isi (tambah file via `pick`, situs, urut, ganti nama, hapus), Aplikasi (Start Menu + pencarian, ikon dimuat malas), Desktop (pilih item, "Pindahkan ke Dock"), Tampilan (slider ukuran, zoom, jarak bawah, kegelapan kaca, saklar pindahkan-dari-Desktop). Semua perubahan memakai baca-ubah-tulis `dock.json`.
+- UI: `BUILTIN_WIDGETS` jadi 6 (ditambah `dock`; `dock-manager` tidak tampil di galeri). `fp-glass.js` mode pratinjau: data contoh Dock.
+- Pengujian: JS lolos `node --check`; Dock dan pengelola diuji di Chromium headless dengan host palsu (muat, ikon cadangan, efek membesar, launch, seret-lepas dari Desktop, hapus lewat menu, urut ulang dengan seret, tab Aplikasi/Desktop/Isi/Tampilan) tanpa error. Bagian native (ikon shell, menu, topmost, anchor, deteksi fullscreen) belum teruji di Windows.
+
+### Belum dikerjakan / risiko
+- Auto-hide Dock, posisi kiri/kanan, kelompok/tumpukan folder, ikon "sedang berjalan": menunggu tahap 2.
+- `launch` lewat `explorer.exe <jalur>`: pintasan dengan argumen khusus atau yang butuh "Run as administrator" tidak otomatis admin.
+- Tanda panah pintasan di ikon (lihat di atas); ikon aplikasi UWP/Store dari Start Menu bisa kembali ke ikon umum.
+- Dock selalu di atas jendela lain (HWND_TOPMOST): bisa menutupi bagian bawah aplikasi sampai tahap 2 (AppBar).

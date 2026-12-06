@@ -34,7 +34,7 @@ Konfigurasi disimpan di `%APPDATA%\Featherpaper\config.json`.
 
 ### Widget desktop
 
-Buka tab **Widget**: setiap widget punya kartu dengan preview. Nyalakan atau matikan dengan saklarnya; posisi widget diingat. Bawaan (semuanya berlatar kaca): To-do, Catatan cepat, Pomodoro, **Rak file**, dan **Journal**.
+Buka tab **Widget**: setiap widget punya kartu dengan preview. Nyalakan atau matikan dengan saklarnya; posisi widget diingat. Bawaan (semuanya berlatar kaca): To-do, Catatan cepat, Pomodoro, **Rak file**, **Journal**, dan **Dock**.
 
 **Menambah widget sendiri:** klik **Tambah widget** (pilih satu file `.html`) atau **Dari folder** (folder berisi `index.html` dan aset lain). Widget disalin ke `%APPDATA%\Featherpaper\widgets\user` sehingga tidak hilang saat update. Widget buatan sendiri bisa dihapus dari kartunya. Tombol **Buka folder widget** membuka folder itu. Pratinjau di kartu tidak memakai gambar: ia dipotret langsung dari widget aslinya (lihat di bawah).
 
@@ -46,6 +46,9 @@ Tanda di dalam file widget (tag `<meta>` di `<head>`):
 | `fp-desc` | Deskripsi singkat di kartu |
 | `fp-size` | Ukuran jendela, misalnya `320x400` |
 | `fp-glass` | Isi `1` untuk jendela kaca (latar transparan dengan blur) |
+| `fp-perm` | `launch` memberi izin membuka program/berkas di mana saja, mengambil ikon asli, membaca Desktop dan Start Menu, serta menu klik kanan native (hanya untuk widget yang kamu percaya) |
+| `fp-topmost` | `1` agar jendela selalu di atas (disembunyikan saat ada aplikasi fullscreen) |
+| `fp-anchor` | `bottom-center` atau `center` untuk menempatkan jendela otomatis; `fp-margin` = jarak dari bawah (px) |
 
 Halaman widget bisa memanggil `window.chrome.webview.postMessage("drag")` (geser jendela) dan `"close"` (tutup). Untuk timer, kirim `"alarm|<epoch_ms>|<bunyi 0..5>|<notifikasi 0/1>|<ulang 1..10>|<judul>|<teks>"` supaya bunyi (0 = mati; 1 info, 2 peringatan, 3 kesalahan, 4 tanya, 5 standar) dan notifikasi muncul dari proses widget walau tampilannya sedang berhenti; `"alarm|clear"` membatalkan.
 
@@ -53,7 +56,9 @@ Halaman widget bisa memanggil `window.chrome.webview.postMessage("drag")` (geser
 
 **Journal:** satu entri per hari dengan judul, isi, dan suasana hati, kalender dengan titik di hari yang ada entrinya, pencarian di semua entri, hitungan entri dan hari beruntun, serta ide menulis. Tiap hari disimpan sebagai file Markdown di `Dokumen\Featherpaper\Journal\TAHUN-BULAN-HARI.md` (disimpan otomatis), jadi bisa dibuka dan dicadangkan dengan alat lain.
 
-**Jembatan ke program widget** (untuk widget buatan sendiri; file bernama fp-glass.js menyediakannya): `fp.call(op, args)` mengembalikan Promise. Jalur selalu relatif terhadap `Dokumen\Featherpaper`. Perintah: `root`, `list`, `read`, `write`, `delete` (hanya .md/.txt/.json), `mkdir`, `rmdir` (folder kosong), `rename`, `open`, `reveal`, `openDir`, `eject` (kembalikan ke Desktop), `search`, `pick` (dialog pilih berkas), `import` (pindahkan berkas ke folder), `drop` (kirim `dataTransfer.files`), `resize` (ubah ukuran jendela).
+**Jembatan ke program widget** (untuk widget buatan sendiri; file bernama fp-glass.js menyediakannya): `fp.call(op, args)` mengembalikan Promise. Jalur selalu relatif terhadap `Dokumen\Featherpaper`. Perintah: `root`, `list`, `read`, `write`, `delete` (hanya .md/.txt/.json), `mkdir`, `rmdir` (folder kosong), `rename`, `open`, `reveal`, `openDir`, `eject` (kembalikan ke Desktop); dengan izin `launch`: `launch`, `revealAbs`, `openWidget`, `desktop`, `apps`, `icon`, `dropPaths`, `menu`; `resize` menerima `place` (`bottom-center`/`center`) dan `margin`, `search`, `pick` (dialog pilih berkas), `import` (pindahkan berkas ke folder), `drop` (kirim `dataTransfer.files`), `resize` (ubah ukuran jendela).
+
+**Dock:** bar kaca di tengah bawah layar (di atas taskbar) berisi aplikasi, file, folder, dan situs favoritmu dengan **ikon asli Windows**. Klik untuk membuka, seret untuk mengurutkan, klik kanan untuk Buka, Tampilkan lokasi, Hapus dari Dock, atau Pindah. Seret aplikasi atau file ke Dock untuk menambahkannya; item yang berasal dari **Desktop dipindahkan** ke `Dokumen\Featherpaper\Dock\Berkas` supaya icon desktopmu bersih (bisa dimatikan). Efek membesar saat kursor lewat. Dock bersembunyi sendiri saat ada aplikasi fullscreen. Tombol "+" (atau klik kanan > Kelola Dock) membuka jendela **Kelola Dock**: isi Dock (urutkan, ganti nama, hapus, tambah situs), **Aplikasi** terpasang dari Start Menu (dengan pencarian), **Desktop** (pilih item yang mau dirapikan), dan **Tampilan** (ukuran ikon, efek membesar, jarak dari bawah, kegelapan kaca). Daftar disimpan di `Dokumen\Featherpaper\Dock\dock.json`. Taskbar Windows belum diganti (rencana tahap berikutnya: aplikasi yang sedang terbuka, Menu Mulai sendiri di tengah, dan ikon tray).
 
 **Pratinjau langsung:** saat tab Widget terbuka, tiap widget dijalankan sungguhan di jendela tersembunyi dan dipotret sekitar dua kali per detik, jadi kartu menampilkan widget yang bergerak (timer berjalan, jam berubah) tanpa gambar statis. Pratinjau hanya menampilkan: tidak menulis data, tidak membunyikan alarm, dan Rak serta Journal memakai data contoh. Widget buatan sendiri dapat mengenali mode ini lewat `fp.preview` (atau `?preview=1` di alamat halaman) dan otomatis memakai latar contoh dari `fp-glass.css`. Proses pratinjau berhenti sendiri beberapa detik setelah tab Widget ditinggalkan. Selama tab terbuka, pratinjau memakai tambahan RAM sekitar satu WebView2 per widget.
 

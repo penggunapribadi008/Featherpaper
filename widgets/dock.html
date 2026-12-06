@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="fp-title" content="Dock">
+<meta name="fp-desc" content="Dock berlatar kaca untuk aplikasi dan file favoritmu. Seret app atau file ke sini supaya icon di desktop jadi rapi.">
+<meta name="fp-size" content="420x92">
+<meta name="fp-glass" content="1">
+<meta name="fp-perm" content="launch">
+<meta name="fp-topmost" content="1">
+<meta name="fp-anchor" content="bottom-center">
+<meta name="fp-margin" content="14">
+<title>Dock</title>
+<link rel="stylesheet" href="fp-glass.css">
+<style>
+  .wrap { flex-direction: row; align-items: flex-end; justify-content: center; border-radius: 22px; padding: 0 14px 10px; }
+  .lane { display: flex; align-items: flex-end; }
+  .it { position: relative; flex: none; width: var(--s); height: var(--s); margin: 0 calc(var(--g) / 2); transform-origin: 50% 100%; transition: transform .12s ease-out; cursor: pointer; touch-action: none; }
+  .it img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; -webkit-user-drag: none; display: block; }
+  .it .ph { width: 100%; height: 100%; border-radius: 24%; display: grid; place-items: center; font-weight: 700; color: #fff; font-size: calc(var(--s) * .42); pointer-events: none; }
+  .it.missing { opacity: .4; }
+  .it.drag { z-index: 5; transition: none; opacity: .9; }
+  .it.err { animation: shake .32s; }
+  @keyframes shake { 0%,100% { translate: 0 0; } 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
+  .add { flex: none; width: calc(var(--s) * .62); height: calc(var(--s) * .62); margin: 0 calc(var(--g) / 2) calc(var(--s) * .1); border-radius: 50%; border: 1.5px dashed rgba(255,255,255,.5); color: var(--muted); display: grid; place-items: center; cursor: pointer; font-size: calc(var(--s) * .38); line-height: 1; background: none; }
+  .add:hover { color: #fff; border-color: #fff; background: var(--chip); }
+  .empty { color: var(--muted); font-size: 13px; padding: 0 10px 14px; white-space: nowrap; }
+  body.dropping .wrap { border-color: var(--accent); background: rgba(255,255,255,.18); }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap"><div class="lane" id="row"></div></div>
+
+<script src="fp-glass.js"></script>
+<script>
+(function () {
+  "use strict";
+  var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
+  var DEF = { size: 52, zoom: 1.35, tint: null, margin: 14, moveDesktop: true };
+  var st = { items: [], cfg: Object.assign({}, DEF) };
+  var rootAbs = "", lastMtime = 0, ignoreUntil = 0, iconUrl = {}, drag = null, busy = false;
+
+  function $(id) { return document.getElementById(id); }
+  function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; }
+  function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+  function fileUrl(abs) {
+    var parts = abs.replace(/\\/g, "/").split("/"), drive = parts.shift();
+    return "file:///" + drive + "/" + parts.map(encodeURIComponent).join("/");
+  }
+  function nameOf(path) {
+    var n = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path, i = n.lastIndexOf(".");
+    return (i > 0 && /^(lnk|url|exe)$/i.test(n.slice(i + 1))) ? n.slice(0, i) : n;
+  }
+  function hue(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
+
+  /* ---- data: Dokumen\Featherpaper\Dock\dock.json (dibagi dengan jendela pengelola) ---- */
+  function load() {
+    return fp.call("read", { path: FILE }).then(function (r) {
+      if (!r.text) return;
+      try {
+        var j = JSON.parse(r.text);
+        st.items = Array.isArray(j.items) ? j.items : [];
+        st.cfg = Object.assign({}, DEF, j.cfg || {});
+      } catch (e) {}
+    });
+  }
+  function save() {
+    ignoreUntil = Date.now() + 2500;
+    return fp.call("write", { path: FILE, text: JSON.stringify({ v: 1, items: st.items, cfg: st.cfg }, null, 1) });
+  }
+  function watch() {
+    if (fp.preview) return;
+    setInterval(function () {
+      if (Date.now() < ignoreUntil || busy || drag) return;
+      fp.call("list", { path: "Dock" }).then(function (r) {
+        var f = (r.entries || []).filter(function (e) { return e.name === "dock.json"; })[0];
+        var m = f ? f.mtime : 0;
+        if (m && m !== lastMtime) { lastMtime = m; return load().then(render); }
+      }).catch(function () {});
+    }, 1500);
+  }
+
+  /* ---- tampilan ---- */
+  function size() { return Number(st.cfg.size) || 52; }
+  function gap() { return Math.round(size() * 0.14); }
+  function layout() {
+    var s = size(), g = gap();
+    var w = st.items.length * (s + g) + (s * 0.62 + g) + 28;
+    if (!st.items.length) w = Math.max(w, 300);
+    var h = Math.round(s * (Number(st.cfg.zoom) || 1.35)) + 24;
+    fp.call("resize", { w: Math.round(w), h: h, place: "bottom-center", margin: Number(st.cfg.margin) || 14 }).catch(function () {});
+  }
+  function setIcon(box, it) {
+    var s = size();
+    function ph() {
+      var d = el("div", "ph", (nameOf(it.p).charAt(0) || "?").toUpperCase());
+      d.style.background = "hsl(" + hue(it.p) + ",45%,48%)";
+      return d;
+    }
+    box.appendChild(ph());
+    function use(url) {
+      var img = new Image();
+      img.onload = function () { box.innerHTML = ""; box.appendChild(img); };
+      img.src = url;
+    }
+    if (iconUrl[it.p]) { use(iconUrl[it.p]); return; }
+    fp.call("icon", { target: it.p, size: Math.round(s * 2) }).then(function (r) {
+      if (r && r.abs) { iconUrl[it.p] = fileUrl(r.abs); use(iconUrl[it.p]); }
+    }).catch(function () { box.parentNode && box.parentNode.classList.add("missing"); });
+  }
+  function render() {
+    var row = $("row"), s = size(), g = gap();
+    document.documentElement.style.setProperty("--s", s + "px");
+    document.documentElement.style.setProperty("--g", g + "px");
+    fp.setTint(st.cfg.tint == null ? fp.defaultTint : st.cfg.tint);
+    row.innerHTML = "";
+    if (!st.items.length) row.appendChild(el("div", "empty", "Seret aplikasi atau file ke sini"));
+    st.items.forEach(function (it, i) {
+      var d = el("div", "it"); d.title = it.n || nameOf(it.p);
+      var box = el("div"); box.style.cssText = "width:100%;height:100%"; d.appendChild(box);
+      setIcon(box, it);
+      d.addEventListener("pointerdown", function (e) { if (e.button === 0) { drag = { el: d, i: i, x0: e.clientX, moved: false }; d.setPointerCapture(e.pointerId); } });
+      d.addEventListener("pointermove", function (e) {
+        if (!drag || drag.el !== d) return;
+        var dx = e.clientX - drag.x0;
+        if (!drag.moved && Math.abs(dx) > 6) { drag.moved = true; d.classList.add("drag"); }
+        if (drag.moved) d.style.transform = "translateX(" + dx + "px) scale(1.12)";
+      });
+      d.addEventListener("pointerup", function (e) {
+        if (!drag || drag.el !== d) return;
+        var dd = drag; drag = null; d.classList.remove("drag");
+        if (dd.moved) {
+          var ni = clamp(Math.round(dd.i + (e.clientX - dd.x0) / (size() + gap())), 0, st.items.length - 1);
+          if (ni !== dd.i) { var m = st.items.splice(dd.i, 1)[0]; st.items.splice(ni, 0, m); save(); }
+          render();
+        } else { launch(it, d); }
+      });
+      d.addEventListener("pointercancel", function () { drag = null; d.classList.remove("drag"); render(); });
+      d.addEventListener("contextmenu", function (e) { e.preventDefault(); itemMenu(it, i); });
+      row.appendChild(d);
+    });
+    var add = el("button", "add", "+"); add.title = "Kelola Dock";
+    add.onclick = openManager; row.appendChild(add);
+    layout();
+  }
+
+  /* ---- aksi ---- */
+  function launch(it, d) {
+    fp.call("launch", { target: it.p }).catch(function () {
+      d.classList.add("err"); setTimeout(function () { d.classList.remove("err"); }, 400);
+    });
+  }
+  function openManager() { fp.call("openWidget", { name: "dock-manager" }).catch(function () {}); }
+  function itemMenu(it, i) {
+    busy = true;
+    var items = [{ id: 1, label: "Buka" }, { id: 2, label: "Tampilkan lokasi file" }, { sep: true }, { id: 3, label: "Hapus dari Dock" }];
+    if (i > 0) items.push({ id: 4, label: "Pindah ke kiri" });
+    if (i < st.items.length - 1) items.push({ id: 5, label: "Pindah ke kanan" });
+    items.push({ sep: true }, { id: 6, label: "Kelola Dock..." });
+    fp.call("menu", { items: items }, null, 600000).then(function (r) {
+      busy = false;
+      if (r.id === 1) launch(it, $("row").children[i] || document.body);
+      else if (r.id === 2) fp.call("revealAbs", { target: it.p }).catch(function () {});
+      else if (r.id === 3) { st.items.splice(i, 1); save(); render(); }
+      else if (r.id === 4 || r.id === 5) { var j = i + (r.id === 4 ? -1 : 1), m = st.items.splice(i, 1)[0]; st.items.splice(j, 0, m); save(); render(); }
+      else if (r.id === 6) openManager();
+    }).catch(function () { busy = false; });
+  }
+  $("wrap").addEventListener("contextmenu", function (e) {
+    if (e.target.closest(".it")) return;
+    e.preventDefault(); busy = true;
+    fp.call("menu", { items: [{ id: 1, label: "Kelola Dock..." }, { sep: true }, { id: 2, label: "Tutup Dock" }] }, null, 600000).then(function (r) {
+      busy = false;
+      if (r.id === 1) openManager(); else if (r.id === 2) fp.post("close");
+    }).catch(function () { busy = false; });
+  });
+
+  /* ---- efek membesar saat kursor lewat ---- */
+  var dockEl = $("wrap");
+  dockEl.addEventListener("mousemove", function (e) {
+    if (drag) return;
+    var z = Number(st.cfg.zoom) || 1.35, s = size(), reach = s * 2.4;
+    Array.prototype.forEach.call($("row").querySelectorAll(".it"), function (it) {
+      var r = it.getBoundingClientRect(), cx = r.left + r.width / 2;
+      var k = Math.max(0, 1 - Math.abs(e.clientX - cx) / reach);
+      it.style.transform = "scale(" + (1 + (z - 1) * Math.pow(k, 1.5)).toFixed(3) + ")";
+    });
+  });
+  dockEl.addEventListener("mouseleave", function () {
+    if (drag) return;
+    Array.prototype.forEach.call($("row").querySelectorAll(".it"), function (it) { it.style.transform = ""; });
+  });
+
+  /* ---- seret berkas ke Dock ---- */
+  function addPaths(paths) {
+    var added = 0;
+    paths.forEach(function (p) {
+      if (!st.items.some(function (x) { return x.p.toLowerCase() === p.toLowerCase(); })) { st.items.push({ p: p, n: nameOf(p) }); added++; }
+    });
+    if (added) { save(); render(); }
+  }
+  function handleDropped(list) {
+    // list: [{path, desktop, dir}]. Item dari Desktop dipindahkan ke Dokumen\Featherpaper\Dock\Berkas (desktop jadi bersih).
+    var move = st.cfg.moveDesktop ? list.filter(function (x) { return x.desktop; }) : [];
+    var keep = list.filter(function (x) { return move.indexOf(x) < 0; }).map(function (x) { return x.path; });
+    if (!move.length) { addPaths(keep); return; }
+    fp.call("root").then(function (r) {
+      rootAbs = r.path;
+      return fp.call("import", { path: BERKAS, paths: move.map(function (x) { return x.path; }) }, null, 600000);
+    }).then(function (res) {
+      var moved = (res.moved || []).map(function (n) { return rootAbs + "\\Dock\\Berkas\\" + n; });
+      addPaths(keep.concat(moved));
+    }).catch(function () { addPaths(move.map(function (x) { return x.path; }).concat(keep)); });
+  }
+  var depth = 0;
+  document.addEventListener("dragenter", function (e) { e.preventDefault(); depth++; document.body.classList.add("dropping"); });
+  document.addEventListener("dragover", function (e) { e.preventDefault(); });
+  document.addEventListener("dragleave", function () { depth = Math.max(0, depth - 1); if (!depth) document.body.classList.remove("dropping"); });
+  document.addEventListener("drop", function (e) {
+    e.preventDefault(); depth = 0; document.body.classList.remove("dropping");
+    var files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || !files.length) return;
+    fp.call("dropPaths", {}, files).then(function (r) { handleDropped(r.items || []); }).catch(function () {});
+  });
+
+  fp.bind();
+  if (!fp.hasHost) {
+    $("row").innerHTML = '<div class="empty">Dock berjalan lewat Featherpaper</div>';
+  } else {
+    load().then(function () { render(); watch(); }).catch(function () { render(); });
+  }
+})();
+</script>
+</body>
+</html>

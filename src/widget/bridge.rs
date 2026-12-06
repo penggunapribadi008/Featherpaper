@@ -9,7 +9,78 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
+
+/// Izin "launch": hanya widget yang menandai diri `<meta name="fp-perm" content="launch">` yang boleh
+/// membuka program/berkas di mana saja, mengambil ikon, membaca Desktop dan Start Menu.
+pub static ALLOW_LAUNCH: AtomicBool = AtomicBool::new(false);
+
+fn need_launch() -> Result<(), String> {
+    if ALLOW_LAUNCH.load(Ordering::Relaxed) {
+        Ok(())
+    } else {
+        Err("widget ini tidak punya izin 'launch'".into())
+    }
+}
+
+fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Folder Desktop pengguna (termasuk Desktop umum dan Desktop di OneDrive kalau ada).
+fn desktop_dirs() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = Vec::new();
+    for (var, sub) in [("USERPROFILE", "Desktop"), ("OneDrive", "Desktop"), ("PUBLIC", "Desktop")] {
+        if let Ok(base) = std::env::var(var) {
+            let p = PathBuf::from(base).join(sub);
+            if p.exists() && !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+fn on_desktop(p: &Path) -> bool {
+    desktop_dirs().iter().any(|d| p.starts_with(d))
+}
+
+/// Kumpulkan pintasan (.lnk) di Start Menu secara rekursif (kedalaman terbatas).
+fn scan_lnk(dir: &Path, depth: u32, out: &mut Vec<(String, String)>) {
+    if depth > 4 || out.len() > 3000 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            scan_lnk(&p, depth + 1, out);
+        } else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("lnk")) {
+            let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let low = name.to_lowercase();
+            if name.is_empty() || low.contains("uninstall") || low.contains("hapus instalasi") || low.starts_with("unins") {
+                continue;
+            }
+            out.push((name, p.to_string_lossy().to_string()));
+        }
+    }
+}
+
+#[cfg(feature = "dock")]
+fn icon_to_png(path: &Path, size: u32, out: &Path) -> Result<(), String> {
+    crate::icons::save_icon_png(path, size, out)
+}
+
+#[cfg(not(feature = "dock"))]
+fn icon_to_png(_path: &Path, _size: u32, _out: &Path) -> Result<(), String> {
+    Err("fitur Dock tidak ikut terbuild".into())
+}
 
 /// Folder data: Dokumen\Featherpaper (atau %APPDATA%\Featherpaper\data kalau folder Dokumen tidak ada).
 pub fn root() -> PathBuf {
@@ -349,6 +420,118 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
         "drop" => {
             let dir = target()?;
             Ok(do_import(&root, &dir, dropped))
+        }
+
+        // ---- perintah yang butuh izin "launch" (Dock) ----
+
+        // Buka berkas, folder, aplikasi, pintasan, atau alamat web di program bawaannya.
+        "launch" => {
+            need_launch()?;
+            let t = text_arg(req, "target");
+            if t.is_empty() {
+                return Err("target kosong".into());
+            }
+            let web = t.starts_with("http://") || t.starts_with("https://");
+            if !web && !Path::new(t).exists() {
+                return Err("berkas tidak ditemukan".into());
+            }
+            Command::new("explorer").arg(t).spawn().map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        // Tampilkan berkas di Explorer (untuk jalur absolut).
+        "revealAbs" => {
+            need_launch()?;
+            let t = text_arg(req, "target");
+            if !Path::new(t).exists() {
+                return Err("berkas tidak ditemukan".into());
+            }
+            Command::new("explorer").arg(format!("/select,{t}")).spawn().map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        // Buka widget lain (mis. jendela pengelola Dock).
+        "openWidget" => {
+            need_launch()?;
+            let name = text_arg(req, "name");
+            if name.is_empty() || name.contains(['/', '\\', '.']) {
+                return Err("nama widget tidak valid".into());
+            }
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            Command::new(exe).arg(name).spawn().map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
+
+        // Isi Desktop (untuk "Rapikan desktop").
+        "desktop" => {
+            need_launch()?;
+            let mut seen: Vec<String> = Vec::new();
+            let mut out: Vec<Value> = Vec::new();
+            for d in desktop_dirs() {
+                let Ok(rd) = std::fs::read_dir(&d) else { continue };
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.eq_ignore_ascii_case("desktop.ini") || name.starts_with('.') {
+                        continue;
+                    }
+                    let abs = e.path().to_string_lossy().to_string();
+                    if seen.contains(&abs) {
+                        continue;
+                    }
+                    seen.push(abs.clone());
+                    out.push(json!({ "name": name, "dir": e.path().is_dir(), "abs": abs }));
+                }
+            }
+            Ok(json!({ "entries": out }))
+        }
+
+        // Aplikasi terpasang (pintasan Start Menu).
+        "apps" => {
+            need_launch()?;
+            let mut found: Vec<(String, String)> = Vec::new();
+            if let Ok(pd) = std::env::var("ProgramData") {
+                scan_lnk(&PathBuf::from(pd).join("Microsoft").join("Windows").join("Start Menu").join("Programs"), 0, &mut found);
+            }
+            if let Ok(ad) = std::env::var("APPDATA") {
+                scan_lnk(&PathBuf::from(ad).join("Microsoft").join("Windows").join("Start Menu").join("Programs"), 0, &mut found);
+            }
+            found.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            found.dedup_by(|a, b| a.0.to_lowercase() == b.0.to_lowercase());
+            let out: Vec<Value> = found.into_iter().map(|(n, p)| json!({ "name": n, "abs": p })).collect();
+            Ok(json!({ "apps": out }))
+        }
+
+        // Ikon asli (PNG, di-cache di Dokumen\Featherpaper\Dock\icons). Hasil: jalur PNG absolut.
+        "icon" => {
+            need_launch()?;
+            let t = text_arg(req, "target");
+            let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(96).clamp(32, 256) as u32;
+            let p = Path::new(t);
+            if !p.exists() {
+                return Err("berkas tidak ditemukan".into());
+            }
+            let mtime = millis(std::fs::metadata(p).ok().and_then(|m| m.modified().ok()));
+            let key = fnv(&format!("{}|{}|{}", t.to_lowercase(), size, mtime));
+            let dir = root.join("Dock").join("icons");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let out = dir.join(format!("{key:016x}.png"));
+            if !out.exists() {
+                icon_to_png(p, size, &out)?;
+            }
+            Ok(json!({ "abs": out.to_string_lossy() }))
+        }
+
+        // Jalur berkas yang diseret ke halaman, TANPA memindahkannya (Dock menyimpan rujukan).
+        "dropPaths" => {
+            need_launch()?;
+            let items: Vec<Value> = dropped
+                .iter()
+                .map(|s| {
+                    let p = Path::new(s);
+                    json!({ "path": s, "desktop": on_desktop(p), "dir": p.is_dir() })
+                })
+                .collect();
+            Ok(json!({ "items": items }))
         }
 
         _ => Err(format!("perintah tidak dikenal: {op}")),

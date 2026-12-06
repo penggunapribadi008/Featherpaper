@@ -91,6 +91,9 @@
     fs["Journal/" + day(0) + ".md"] = entry(day(0), 4, "Hari yang tenang", "Hari ini ngoding widget dan minum kopi sambil dengar musik.\nBesok lanjut lagi.");
     fs["Journal/" + day(1) + ".md"] = entry(day(1), 3, "Biasa saja", "Banyak rapat, tapi sempat jalan sore.");
     fs["Journal/" + day(2) + ".md"] = entry(day(2), 5, "Hari yang seru", "Stream pertama berjalan lancar.");
+    fs["Dock/dock.json"] = { text: JSON.stringify({ v: 1, cfg: {}, items: [
+      { p: "C:\\contoh\\Chrome.lnk", n: "Chrome" }, { p: "C:\\contoh\\Discord.lnk", n: "Discord" }, { p: "C:\\contoh\\Steam.lnk", n: "Steam" },
+      { p: "C:\\contoh\\Wuthering Waves.lnk", n: "Wuthering Waves" }, { p: "C:\\contoh\\OBS Studio.lnk", n: "OBS Studio" }, { p: "C:\\contoh\\Explorer", n: "Explorer" } ] }) };
     var children = function (dir) {
       var out = [], pre = dir + "/";
       Object.keys(fs).forEach(function (k) {

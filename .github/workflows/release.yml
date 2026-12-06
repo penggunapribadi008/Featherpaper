@@ -42,15 +42,31 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo build --release --features widgets --bin featherpaper-widget --message-format short 2> widget-build.log
+          # Percobaan 1: widget + fitur Dock (ikon asli). Kalau gagal, percobaan 2 membuat widget tanpa Dock
+          # supaya widget lain tetap terpasang.
+          cargo build --release --features widgets,dock --bin featherpaper-widget --message-format short 2> widget-build.log
           code=$?
           if [ $code -ne 0 ]; then
-            # Tampilkan error langsung di halaman ringkasan run (Annotations dan Summary), tanpa perlu membuka log.
-            grep -E "(^|: )error(\[E[0-9]+\])?:|LNK[0-9]+|unresolved external|undefined" widget-build.log | head -10 | while IFS= read -r line; do
+            cp widget-build.log widget-build-dock.log
+            echo "::warning::Build widget dengan fitur Dock gagal; mencoba tanpa Dock."
+            {
+              echo "### Error build widget (dengan Dock)"
+              echo '```'
+              grep -E "(^|: )error(\[E[0-9]+\])?:|LNK[0-9]+|unresolved external|undefined" widget-build-dock.log | head -30
+              echo
+              echo "--- 25 baris terakhir log ---"
+              tail -n 25 widget-build-dock.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E "(^|: )error(\[E[0-9]+\])?:|LNK[0-9]+|unresolved external|undefined" widget-build-dock.log | head -10 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
+            cargo build --release --features widgets --bin featherpaper-widget --message-format short 2> widget-build.log
+            code=$?
+          fi
+          if [ $code -ne 0 ]; then
             {
-              echo "### Error build widget"
+              echo "### Error build widget (tanpa Dock)"
               echo '```'
               grep -E "(^|: )error(\[E[0-9]+\])?:|LNK[0-9]+|unresolved external|undefined" widget-build.log | head -40
               echo
@@ -58,8 +74,9 @@ jobs:
               tail -n 30 widget-build.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "----- log lengkap -----"
-            cat widget-build.log
+            grep -E "(^|: )error(\[E[0-9]+\])?:|LNK[0-9]+|unresolved external|undefined" widget-build.log | head -10 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
           fi
           exit $code
 

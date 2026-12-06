@@ -1,6 +1,6 @@
 [package]
 name = "featherpaper"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 build = "build.rs"
 
@@ -22,6 +22,8 @@ required-features = ["widgets"]
 
 [features]
 widgets = ["dep:webview2-com"]
+# Dock: ikon asli dari shell Windows. Terpisah supaya kalau gagal dikompilasi, widget lain tetap terbuild.
+dock = ["widgets"]
 
 [dependencies]
 webview2-com = { version = "0.33", optional = true }

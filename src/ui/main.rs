@@ -258,7 +258,7 @@ fn stop_widget(name: String) {
 }
 
 /// Widget bawaan. todo/notes/pomodoro punya bendera sendiri di Config; yang lain disimpan di `widgets_on`.
-const BUILTIN_WIDGETS: [&str; 5] = ["todo", "notes", "pomodoro", "rak", "journal"];
+const BUILTIN_WIDGETS: [&str; 6] = ["todo", "notes", "pomodoro", "rak", "journal", "dock"];
 
 fn widget_is_on(cfg: &Config, name: &str) -> bool {
     match name {
