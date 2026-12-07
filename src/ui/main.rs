@@ -3096,7 +3096,8 @@ impl eframe::App for App {
         if self.closed_check.elapsed() >= Duration::from_millis(1500) {
             self.closed_check = Instant::now();
             if sync_closed_widgets(&mut self.cfg) {
-                self.save();
+                // Di dalam `update` (impl eframe::App) `self.save()` akan memanggil App::save milik eframe, jadi simpan langsung.
+                save_config(&self.cfg);
             }
         }
         if !self.pv_frames.is_empty() {
