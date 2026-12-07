@@ -42,10 +42,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
-use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
-use windows::Win32::System::Com::{
-    CoInitializeEx, CreateStreamOnHGlobal, IStream, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
-};
+use windows::Win32::UI::Shell::{SHCreateMemStream, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
+use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -670,7 +668,8 @@ unsafe fn capture_preview() {
     if let Some(out) = PREVIEW_OUT.get() {
         let webview = CTRL.with(|c| c.borrow().as_ref().and_then(|ctrl| ctrl.CoreWebView2().ok()));
         if let Some(wv) = webview {
-            if let Ok(stream) = CreateStreamOnHGlobal(HGLOBAL::default(), true) {
+            // Aliran memori kosong sebagai tujuan hasil potret (SHCreateMemStream ada di Win32::UI::Shell).
+            if let Some(stream) = SHCreateMemStream(None) {
                 let target = stream.clone();
                 let done = CapturePreviewCompletedHandler::wait_for_async_operation(
                     Box::new(move |handler| {
