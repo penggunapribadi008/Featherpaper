@@ -21,6 +21,7 @@
     blurOn: blurOn,
     defaultTint: blurOn ? 45 : 72,
     preview: preview,
+    inst: (/^[A-Za-z0-9_-]*$/.test(q.get("inst") || "") ? (q.get("inst") || "") : ""),
     post: function (m) { if (preview) return; try { window.chrome.webview.postMessage(m); } catch (e) {} },
     setTint: function (pct) {
       var v = Math.min(90, Math.max(10, Number(pct) || fp.defaultTint));
@@ -94,7 +95,9 @@
     fs["Dock/dock.json"] = { text: JSON.stringify({ v: 1, cfg: {}, items: [
       { p: "C:\\contoh\\Chrome.lnk", n: "Chrome" }, { p: "C:\\contoh\\Discord.lnk", n: "Discord" }, { p: "C:\\contoh\\Steam.lnk", n: "Steam" },
       { p: "C:\\contoh\\Wuthering Waves.lnk", n: "Wuthering Waves" }, { p: "C:\\contoh\\OBS Studio.lnk", n: "OBS Studio" }, { p: "C:\\contoh\\Explorer", n: "Explorer" } ] }) };
+    var norm = function (p) { return p.replace(/^Rak[^\/]*/, "Rak"); };   // Rak, RakMini, Rak-2, ... memakai data contoh yang sama
     var children = function (dir) {
+      dir = norm(dir);
       var out = [], pre = dir + "/";
       Object.keys(fs).forEach(function (k) {
         if (k.indexOf(pre) === 0 && k.slice(pre.length).indexOf("/") < 0) {
@@ -109,7 +112,7 @@
       return new Promise(function (res) {
         setTimeout(function () {
           if (op === "list") res({ entries: children(p), abs: "C:\\contoh" });
-          else if (op === "read") res({ text: fs[p] && fs[p].text != null ? fs[p].text : null });
+          else if (op === "read") res({ text: fs[norm(p)] && fs[norm(p)].text != null ? fs[norm(p)].text : null });
           else if (op === "search") res({ hits: [] });
           else res({});
         }, 0);

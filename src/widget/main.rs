@@ -1,4 +1,4 @@
-// Featherpaper widget host 0.9.0
+// Featherpaper widget host 1.0.0
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
@@ -95,6 +95,8 @@ static BEEP_CODE: AtomicU32 = AtomicU32::new(0x40);
 static PREVIEW: AtomicBool = AtomicBool::new(false);
 /// Widget selalu di atas (Dock): disembunyikan saat monitornya tertutup aplikasi fullscreen.
 static TOPMOST: AtomicBool = AtomicBool::new(false);
+/// Posisi asli widget ringkas (Rak mini) sebelum membesar; dipakai untuk kembali saat mengecil dan untuk save_pos.
+static SAVED_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static PREVIEW_OUT: OnceLock<PathBuf> = OnceLock::new();
 static PREVIEW_TICKS: AtomicU32 = AtomicU32::new(0);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -146,7 +148,9 @@ unsafe fn save_pos(hwnd: HWND) {
     let mut r = RECT::default();
     if GetWindowRect(hwnd, &mut r).is_ok() {
         let _ = std::fs::create_dir_all(data_root());
-        let _ = std::fs::write(pos_file(), format!("{},{}", r.left, r.top));
+        // Kalau widget ringkas sedang membesar, simpan posisi tile aslinya, bukan posisi panel.
+        let (x, y) = SAVED_POS.lock().ok().and_then(|g| *g).unwrap_or((r.left, r.top));
+        let _ = std::fs::write(pos_file(), format!("{x},{y}"));
     }
 }
 
@@ -512,7 +516,42 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
         return;
     }
     let (mut x, mut y) = (r.left, r.top);
-    if mode != 0 {
+    if mode == 4 {
+        // Mengecil: kembali ke posisi tile sebelum membesar.
+        if let Ok(mut g) = SAVED_POS.lock() {
+            if let Some((sx, sy)) = g.take() {
+                x = sx;
+                y = sy;
+            }
+        }
+    } else if mode == 3 {
+        // Membesar: tile tetap di sudut kiri-atasnya, tetapi panel digeser supaya tidak keluar dari area kerja monitor.
+        if let Ok(mut g) = SAVED_POS.lock() {
+            if g.is_none() {
+                *g = Some((r.left, r.top));
+            }
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO::default();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let wa = mi.rcWork;
+            if x + pw > wa.right {
+                x = (r.right - pw).max(wa.left); // sejajarkan sisi kanan dengan tile
+                if x + pw > wa.right {
+                    x = wa.right - pw;
+                }
+            }
+            if y + ph > wa.bottom {
+                y = (r.bottom - ph).max(wa.top);
+                if y + ph > wa.bottom {
+                    y = wa.bottom - ph;
+                }
+            }
+            x = x.max(wa.left);
+            y = y.max(wa.top);
+        }
+    } else if mode != 0 {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO::default();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
@@ -568,6 +607,8 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         let mode = match req.get("place").and_then(|v| v.as_str()).unwrap_or("") {
             "bottom-center" => 1,
             "center" => 2,
+            "expand" => 3,
+            "collapse" => 4,
             _ => 0,
         };
         let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
@@ -777,16 +818,41 @@ fn defaults(name: &str) -> (i32, i32, i32, i32) {
     }
 }
 
+/// "rak~2" -> ("rak", "2"). Id salinan hanya boleh huruf, angka, '-' dan '_' (selain itu dianggap tanpa salinan).
+fn split_name(name: &str) -> (String, String) {
+    match name.split_once('~') {
+        Some((b, i)) if !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => {
+            (b.to_string(), i.to_string())
+        }
+        Some((b, _)) => (b.to_string(), String::new()),
+        None => (name.to_string(), String::new()),
+    }
+}
+
+/// Tanda "ditutup pengguna": UI membacanya untuk mematikan saklar widget ini di tab Widget.
+fn write_closed_marker() {
+    let name = NAME.get().map(|s| s.as_str()).unwrap_or("widget");
+    let dir = data_root().join("run");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(dir.join(format!("{name}.closed")), "1");
+    }
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let name = std::env::args().nth(1).unwrap_or_else(|| "todo".into());
+    let args: Vec<String> = std::env::args().collect();
+    // Mode pratinjau: `featherpaper-widget.exe --preview <nama> <berkas.png>`. Urutan ini disengaja: versi lama program
+    // ini membaca "--preview" sebagai nama widget, tidak menemukannya, lalu keluar tanpa membuka jendela apa pun.
+    let preview_mode = args.get(1).map(|s| s.as_str()) == Some("--preview");
+    let name = if preview_mode {
+        args.get(2).cloned().unwrap_or_default()
+    } else {
+        args.get(1).cloned().unwrap_or_else(|| "todo".into())
+    };
     let _ = NAME.set(name.clone());
     let wallpaper_mode = name == "wallpaper";
-    // Mode pratinjau: `featherpaper-widget.exe <nama> --preview <berkas.png>`.
-    let preview_out: Option<PathBuf> = if !wallpaper_mode && std::env::args().nth(2).as_deref() == Some("--preview") {
-        std::env::args().nth(3).map(PathBuf::from)
-    } else {
-        None
-    };
+    let preview_out: Option<PathBuf> = if preview_mode && !wallpaper_mode { args.get(3).map(PathBuf::from) } else { None };
+    // Nama bisa berupa salinan: "<dasar>~<id>" (misalnya rak~2). Berkas dan meta diambil dari <dasar>.
+    let (base_name, inst) = split_name(&name);
     let preview = preview_out.is_some();
     if let Some(out) = &preview_out {
         let _ = PREVIEW_OUT.set(out.clone());
@@ -799,16 +865,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let p: isize = std::env::args().nth(3).ok_or("hwnd induk tidak diberikan")?.parse()?;
         (h, p)
     } else {
-        if name.contains('/') || name.contains('\\') || name.contains("..") {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
             return Err("nama widget tidak valid".into());
         }
         // Cari: widget bawaan (widgets\<nama>.html di samping exe), lalu widget pengguna
         // (%APPDATA%\Featherpaper\widgets\user\<nama>.html atau <nama>\index.html).
         let user_dir = data_root().join("user");
         let candidates = [
-            exe_dir.join("widgets").join(format!("{name}.html")),
-            user_dir.join(format!("{name}.html")),
-            user_dir.join(&name).join("index.html"),
+            exe_dir.join("widgets").join(format!("{base_name}.html")),
+            user_dir.join(format!("{base_name}.html")),
+            user_dir.join(&base_name).join("index.html"),
         ];
         let found = candidates.iter().find(|c| c.exists()).cloned();
         (found.unwrap_or_else(|| candidates[0].clone()), 0)
@@ -842,14 +908,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let blur = glass && blur_enabled();
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
-    let file_url = if preview {
+    let mut query: Vec<String> = Vec::new();
+    if preview {
         // Halaman tahu ia sedang dipratinjau (?preview=1): latar contoh, data contoh, tanpa menulis apa pun.
-        format!("{file_url}?blur=1&preview=1")
+        query.push("blur=1".into());
+        query.push("preview=1".into());
     } else if glass {
-        format!("{file_url}?blur={}", if blur { 1 } else { 0 })
-    } else {
-        file_url
-    };
+        query.push(format!("blur={}", if blur { 1 } else { 0 }));
+    }
+    if !inst.is_empty() {
+        query.push(format!("inst={inst}"));
+    }
+    let file_url = if query.is_empty() { file_url } else { format!("{file_url}?{}", query.join("&")) };
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -906,7 +976,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
         // Ukuran mengikuti skala layar; posisi awal di kanan atas, posisi tersimpan dipakai kalau ada.
         let scale = GetDpiForSystem() as f32 / 96.0;
-        let (mut bw, mut bh, off_x, off_y) = defaults(&name);
+        let (mut bw, mut bh, off_x, off_y) = defaults(&base_name);
         if let Some((mw, mh)) = meta_size {
             bw = mw;
             bh = mh;
@@ -1067,6 +1137,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             let _ = ReleaseCapture();
                             SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
                         } else if text == "close" {
+                            write_closed_marker();
                             let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                         } else if let Some(rest) = text.strip_prefix("alarm|") {
                             set_alarm(rest);

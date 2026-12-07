@@ -312,3 +312,26 @@ Hanya didiskusikan, belum dibuat. Temuan:
 - `launch` lewat `explorer.exe <jalur>`: pintasan dengan argumen khusus atau yang butuh "Run as administrator" tidak otomatis admin.
 - Tanda panah pintasan di ikon (lihat di atas); ikon aplikasi UWP/Store dari Start Menu bisa kembali ke ikon umum.
 - Dock selalu di atas jendela lain (HWND_TOPMOST): bisa menutupi bagian bawah aplikasi sampai tahap 2 (AppBar).
+
+
+## Pembaruan 5 Des 2026 (v1.0.0): ikon asli di Rak, Rak mini, salinan widget, perbaikan bug "widget muncul lagi"
+**Belum dikompilasi.** Masukan pengguna: (1) ikon di Rak harus sesuai aplikasinya (sebelumnya mirip ikon cmd, itu ikon per jenis buatan sendiri), (2) tetap ada Rak yang sekarang, ditambah Rak lain yang **kecil secara bawaan dan saat diklik menampilkan app yang dimasukkan**, dan Rak tidak hanya satu, (3) bug: widget yang sudah ditutup muncul lagi setiap tab Widget dibuka, padahal saklar mati.
+
+### Diagnosis bug (3)
+- Dugaan kuat: tab Widget menjalankan pratinjau lewat `featherpaper-widget.exe <nama> --preview <png>`. Host versi lama (sebelum 0.8) tidak mengenal `--preview`, mengabaikan argumen, dan membuka widget NORMAL yang kelihatan. Kalau build widget terbaru gagal (exe lama tertinggal di folder instalasi), efeknya persis seperti laporan.
+- Perbaikan: urutan argumen diubah menjadi `featherpaper-widget.exe --preview <nama> <png>`; host lama membaca "--preview" sebagai nama widget, tidak menemukan `widgets\--preview.html`, lalu keluar tanpa jendela. Host baru (1.0.0) menangani urutan baru.
+- Masalah terkait: menutup widget lewat tombol X tidak mematikan saklar (konfigurasi tetap "nyala", jadi widget hidup lagi saat Windows start). Sekarang host menulis `%APPDATA%\Featherpaper\widgets\run\<nama>.closed` saat pengguna menekan X (`write_closed_marker`), dan UI memeriksa folder itu tiap 1,5 detik, serta saat `--autostart` sebelum menjalankan widget (`sync_closed_widgets`), lalu mematikan saklarnya.
+- Kalau bug masih ada setelah memasang v1.0.0, cek apakah `featherpaper-widget.exe` benar-benar hasil build terbaru (lihat Summary run: "Error build widget").
+
+### Yang dikerjakan
+- Ikon asli: `widgets/fp-rak.js` memakai op `icon` (izin `launch`; Rak sekarang berisi `<meta name="fp-perm" content="launch">`), dimuat bergiliran (4 sekaligus) dengan cadangan ikon per jenis; gambar tetap thumbnail langsung. Butuh build dengan fitur `dock` (kalau gagal terbuild, cadangan ikon per jenis dipakai).
+- Logika Rak dipindah ke `widgets/fp-rak.js` + `fp-rak.css`, dipakai `rak.html` (mode `full`) dan `rak-mini.html` (mode `mini`, `<body data-mode="mini">`). Mini: tile 96x112 (mosaik 4 ikon, badge jumlah, nama), klik = buka (`resize` dengan `place:"expand"`), tutup otomatis saat jendela kehilangan fokus / Esc / setelah membuka item (`collapse`), tile bisa digeser (gerak > 6 px mengirim `drag`), file bisa diseret ke tile.
+- Salinan widget: meta `fp-multi="1"`; nama salinan `<dasar>~<nomor>` (mis. `rak~2`); host memisahkan dasar dan salinan (`split_name`), mengambil HTML/meta dari dasar, memakai nama penuh untuk mutex/judul jendela/berkas posisi, dan menambahkan `?inst=<nomor>` ke URL; halaman membaca `fp.inst`; data Rak per salinan di `Dokumen\Featherpaper\Rak-<n>` atau `RakMini-<n>` (tanpa salinan: `Rak` dan `RakMini`). UI: `Config.widget_instances`, `scan_widgets(instances)` menyisipkan salinan setelah widget dasar, tombol "+ Salinan" di kartu dasar dan "Hapus salinan" di kartu salinan (pratinjau memakai gambar widget dasar).
+- Host (1.0.0): `place_window` mode 3 (`expand`: simpan posisi tile di `SAVED_POS`, geser panel supaya muat di area kerja monitor) dan mode 4 (`collapse`: kembali ke posisi tile); `save_pos` menyimpan posisi tile asli saat panel sedang terbuka.
+- `BUILTIN_WIDGETS` jadi 7 (ditambah `rak-mini`). Pratinjau: data contoh Rak dipakai bersama oleh Rak, Rak mini, dan salinannya.
+- Pengujian: JS lolos `node --check`; Rak mini diuji dengan host palsu (muncul terkunci kecil, klik membesar dengan `place:"expand"`, buka item menutup dengan `place:"collapse"`, folder `RakMini-2`, label "Rak mini 2", badge); semua halaman widget diuji di mode pratinjau tanpa error. Bagian native (expand/collapse posisi, penanda ditutup, ikon asli) belum teruji di Windows.
+
+### Belum dikerjakan / risiko
+- Ikon `.lnk` bisa memakai tanda panah pintasan; ikon aplikasi Store bisa umum (lihat catatan Dock).
+- Salinan hanya untuk widget bawaan yang bertanda `fp-multi` (Rak dan Rak mini); widget lain belum.
+- Blur (kaca) pada jendela yang membesar/mengecil mengikuti ukuran jendela baru (region dihitung ulang di WM_SIZE).

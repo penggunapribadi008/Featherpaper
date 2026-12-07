@@ -88,6 +88,8 @@ struct Config {
     widget_pomodoro: bool,
     /// Widget buatan pengguna yang diaktifkan (nama folder/berkas di widgets\user).
     widgets_on: Vec<String>,
+    /// Salinan widget yang dibuat pengguna, mis. "rak~2" (data tiap salinan terpisah).
+    widget_instances: Vec<String>,
     /// Matikan efek blur pada widget kaca (blur menambah beban GPU). Default: blur menyala.
     glass_no_blur: bool,
     /// Pause saat layar mati / monitor sleep.
@@ -213,6 +215,32 @@ fn start_widget(name: &str) -> Result<(), String> {
 
 /// Tutup widget: minta berhenti dengan rapi dulu, paksa kalau tidak mau. Jalan di thread terpisah.
 /// Folder sementara untuk pratinjau langsung (PNG hasil potretan program widget + berkas `alive`).
+/// Folder tanda "widget ditutup lewat tombol X" yang ditulis program widget.
+fn widgets_run_dir() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Featherpaper").join("widgets").join("run")
+}
+
+/// Matikan saklar widget yang ditutup pengguna lewat tombol X-nya (supaya tidak menyala lagi saat Windows start).
+/// Hasil true kalau konfigurasi berubah.
+fn sync_closed_widgets(cfg: &mut Config) -> bool {
+    let Ok(rd) = std::fs::read_dir(widgets_run_dir()) else { return false };
+    let mut changed = false;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().map_or(false, |x| x == "closed") {
+            if let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_string()) {
+                if widget_is_on(cfg, &stem) {
+                    set_widget_on(cfg, &stem, false);
+                    changed = true;
+                }
+            }
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    changed
+}
+
 fn preview_dir() -> PathBuf {
     std::env::temp_dir().join("FeatherpaperPreview")
 }
@@ -226,8 +254,8 @@ fn start_preview(name: &str) {
     }
     let out = preview_dir().join(format!("{name}.png"));
     let _ = Command::new(exe)
-        .arg(name)
         .arg("--preview")
+        .arg(name)
         .arg(out)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -258,7 +286,7 @@ fn stop_widget(name: String) {
 }
 
 /// Widget bawaan. todo/notes/pomodoro punya bendera sendiri di Config; yang lain disimpan di `widgets_on`.
-const BUILTIN_WIDGETS: [&str; 6] = ["todo", "notes", "pomodoro", "rak", "journal", "dock"];
+const BUILTIN_WIDGETS: [&str; 7] = ["todo", "notes", "pomodoro", "rak", "rak-mini", "journal", "dock"];
 
 fn widget_is_on(cfg: &Config, name: &str) -> bool {
     match name {
@@ -312,6 +340,12 @@ struct WidgetInfo {
     user: bool,
     /// File HTML yang dibuka (index.html untuk widget berbentuk folder).
     html: PathBuf,
+    /// Nama widget dasar (sama dengan `name` kecuali untuk salinan, mis. "rak" untuk "rak~2").
+    base: String,
+    /// Widget ini boleh disalin (meta fp-multi="1").
+    multi: bool,
+    /// Ini salinan buatan pengguna dari widget bawaan.
+    inst: bool,
 }
 
 fn widget_info(name: &str, html: &Path, user: bool) -> WidgetInfo {
@@ -320,16 +354,29 @@ fn widget_info(name: &str, html: &Path, user: bool) -> WidgetInfo {
     let desc = meta_content(&text, "fp-desc").unwrap_or_default();
     let png = html.with_extension("png");
     let preview = if png.exists() { Some(png) } else { None };
-    WidgetInfo { name: name.to_string(), title, desc, preview, user, html: html.to_path_buf() }
+    let multi = !user && meta_content(&text, "fp-multi").as_deref() == Some("1");
+    WidgetInfo { name: name.to_string(), title, desc, preview, user, html: html.to_path_buf(), base: name.to_string(), multi, inst: false }
 }
 
 /// Baca daftar widget: yang bawaan (folder widgets di samping exe) lalu milik pengguna.
-fn scan_widgets() -> Vec<WidgetInfo> {
+fn scan_widgets(instances: &[String]) -> Vec<WidgetInfo> {
     let mut out: Vec<WidgetInfo> = Vec::new();
     for name in BUILTIN_WIDGETS {
         let html = exe_dir().join("widgets").join(format!("{name}.html"));
         if html.exists() {
-            out.push(widget_info(name, &html, false));
+            let info = widget_info(name, &html, false);
+            out.push(info.clone());
+            if info.multi {
+                // Salinan yang dibuat pengguna ikut ditampilkan tepat setelah widget dasarnya.
+                let prefix = format!("{name}~");
+                for inst_name in instances.iter().filter(|n| n.starts_with(&prefix)) {
+                    let mut c = info.clone();
+                    c.name = inst_name.clone();
+                    c.title = format!("{} {}", info.title, &inst_name[prefix.len()..]);
+                    c.inst = true;
+                    out.push(c);
+                }
+            }
         }
     }
     if let Ok(rd) = std::fs::read_dir(user_widgets_dir()) {
@@ -1607,6 +1654,7 @@ struct App {
     /// Pratinjau langsung: kapan terakhir berkas `alive` ditulis, kapan terakhir PNG dicek, dan waktu ubah tiap PNG.
     preview_beat: Instant,
     preview_check: Instant,
+    closed_check: Instant,
     preview_stamp: HashMap<String, std::time::SystemTime>,
     previews_spawned: bool,
 }
@@ -1728,6 +1776,7 @@ impl App {
             widgets_scanned: false,
             preview_beat: Instant::now() - Duration::from_secs(10),
             preview_check: Instant::now() - Duration::from_secs(10),
+            closed_check: Instant::now() - Duration::from_secs(10),
             preview_stamp: HashMap::new(),
             previews_spawned: false,
         };
@@ -2616,7 +2665,8 @@ impl App {
     fn rescan_widgets(&mut self) {
         // Salinan widget bawaan (mis. hasil "Tambah widget" sebelum widget bawaan terpasang) dibersihkan otomatis.
         let mut cleaned = 0;
-        for w in scan_widgets() {
+        let insts = self.cfg.widget_instances.clone();
+        for w in scan_widgets(&insts) {
             if w.user && is_builtin_duplicate(&w.name) {
                 if !BUILTIN_WIDGETS.contains(&w.name.as_str()) {
                     stop_widget(w.name.clone());
@@ -2630,7 +2680,7 @@ impl App {
             self.save();
             self.say("Salinan widget bawaan yang dobel sudah dibersihkan.".to_string());
         }
-        self.widgets = scan_widgets();
+        self.widgets = scan_widgets(&insts);
         self.widgets_scanned = true;
         self.widget_thumbs.clear();
         self.preview_stamp.clear();
@@ -2649,14 +2699,14 @@ impl App {
         if !self.previews_spawned {
             let _ = std::fs::write(dir.join("alive"), "1");
             self.preview_beat = Instant::now();
-            for w in &self.widgets {
+            for w in self.widgets.iter().filter(|w| !w.inst) {
                 start_preview(&w.name);
             }
             self.previews_spawned = true;
         }
         if self.preview_check.elapsed() >= Duration::from_millis(400) {
             self.preview_check = Instant::now();
-            for w in &self.widgets {
+            for w in self.widgets.iter().filter(|w| !w.inst) {
                 let path = dir.join(format!("{}.png", w.name));
                 let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
                 if self.preview_stamp.get(&w.name) == Some(&modified) {
@@ -2706,6 +2756,30 @@ impl App {
             }
             Err(e) => self.say(e),
         }
+    }
+
+    /// Buat salinan baru dari widget bawaan yang boleh disalin (mis. rak~2). Datanya terpisah dari widget dasar.
+    fn add_widget_instance(&mut self, base: &str) {
+        let mut n = 2;
+        loop {
+            let cand = format!("{base}~{n}");
+            if !self.cfg.widget_instances.contains(&cand) {
+                self.cfg.widget_instances.push(cand);
+                break;
+            }
+            n += 1;
+        }
+        self.save();
+        self.rescan_widgets();
+    }
+
+    /// Hapus salinan (folder datanya di Dokumen\Featherpaper tidak dihapus).
+    fn remove_widget_instance(&mut self, name: &str) {
+        stop_widget(name.to_string());
+        set_widget_on(&mut self.cfg, name, false);
+        self.cfg.widget_instances.retain(|n| n != name);
+        self.save();
+        self.rescan_widgets();
     }
 
     /// Hapus widget buatan pengguna (hanya di dalam folder widget pengguna).
@@ -2765,6 +2839,8 @@ impl App {
         let on: Vec<bool> = items.iter().map(|w| widget_is_on(&self.cfg, &w.name)).collect();
         let mut toggle: Option<(String, bool)> = None;
         let mut remove: Option<String> = None;
+        let mut add_inst: Option<String> = None;
+        let mut remove_inst: Option<String> = None;
         let thumbs = &self.widget_thumbs;
         let ptr = ui.input(|i| i.pointer.hover_pos());
 
@@ -2805,7 +2881,7 @@ impl App {
                 // Preview (gambar statis); tanpa gambar = placeholder.
                 let img = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(img_w, img_h));
                 p.rect_filled(img, 10.0, CHIP);
-                if let Some((tex, tw, th)) = thumbs.get(&w.name) {
+                if let Some((tex, tw, th)) = thumbs.get(&w.base) {
                     let sc = (img.width() / *tw).min(img.height() / *th);
                     let dr = Rect::from_center_size(img.center(), vec2(*tw * sc, *th * sc));
                     p.image(tex.id(), dr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -2841,7 +2917,16 @@ impl App {
                 if toggle_at(ui, tr, Id::new(("wg_toggle", w.name.as_str())), &mut v) {
                     toggle = Some((w.name.clone(), v));
                 }
-                if w.user {
+                if w.inst {
+                    let hr = Rect::from_min_size(pos2(tx - 4.0, cy - 12.0), vec2(96.0, 24.0));
+                    let hresp = ui.interact(hr, Id::new(("wg_del_inst", w.name.as_str())), Sense::click());
+                    hand(ui, &hresp);
+                    let col = if hresp.hovered() { DANGER } else { MUTED };
+                    p.text(hr.center(), Align2::CENTER_CENTER, "Hapus salinan", f(12.5), col);
+                    if hresp.clicked() {
+                        remove_inst = Some(w.name.clone());
+                    }
+                } else if w.user {
                     let hr = Rect::from_min_size(pos2(tx - 4.0, cy - 12.0), vec2(60.0, 24.0));
                     let hresp = ui.interact(hr, Id::new(("wg_del", w.name.as_str())), Sense::click());
                     hand(ui, &hresp);
@@ -2849,6 +2934,15 @@ impl App {
                     p.text(hr.center(), Align2::CENTER_CENTER, "Hapus", f(12.5), col);
                     if hresp.clicked() {
                         remove = Some(w.name.clone());
+                    }
+                } else if w.multi {
+                    let hr = Rect::from_min_size(pos2(tx - 4.0, cy - 12.0), vec2(84.0, 24.0));
+                    let hresp = ui.interact(hr, Id::new(("wg_add_inst", w.name.as_str())), Sense::click());
+                    hand(ui, &hresp);
+                    let col = if hresp.hovered() { CORAL } else { MUTED };
+                    p.text(hr.center(), Align2::CENTER_CENTER, "+ Salinan", f(12.5), col);
+                    if hresp.clicked() {
+                        add_inst = Some(w.name.clone());
                     }
                 } else {
                     p.text(pos2(tx, cy), Align2::LEFT_CENTER, "Bawaan", f(12.0), SUBTLE);
@@ -2873,6 +2967,12 @@ impl App {
         }
         if let Some(name) = remove {
             self.remove_widget(&name);
+        }
+        if let Some(base) = add_inst {
+            self.add_widget_instance(&base);
+        }
+        if let Some(name) = remove_inst {
+            self.remove_widget_instance(&name);
         }
     }
 
@@ -2993,6 +3093,12 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if self.closed_check.elapsed() >= Duration::from_millis(1500) {
+            self.closed_check = Instant::now();
+            if sync_closed_widgets(&mut self.cfg) {
+                self.save();
+            }
+        }
         if !self.pv_frames.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -3035,7 +3141,10 @@ impl eframe::App for App {
 fn main() -> eframe::Result<()> {
     // Mode autostart: jalankan engine dengan konfigurasi terakhir lalu keluar (tanpa jendela).
     if std::env::args().any(|a| a == "--autostart") {
-        let cfg = load_config();
+        let mut cfg = load_config();
+        if sync_closed_widgets(&mut cfg) {
+            save_config(&cfg);
+        }
         let _ = start_engine(&cfg, list_monitors().len());
         for n in BUILTIN_WIDGETS {
             if widget_is_on(&cfg, n) {
