@@ -66,7 +66,14 @@
   function tileSize() { return TILES[cfg.tile] || TILES.m; }
 
   var toastTimer = null;
+  // Saat Rak mini kecil tidak ada teks pemberitahuan sama sekali; gantinya animasi halus pada gambar tile.
+  function pulse(ok) {
+    var t = $("timg");
+    if (!t) return;
+    t.classList.remove("pulse", "shake"); void t.offsetWidth; t.classList.add(ok === false ? "shake" : "pulse");
+  }
   function toast(msg, ms) {
+    if (MODE === "mini" && collapsed) return;
     var t = $("toast"); t.textContent = msg; t.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, ms || 3200);
   }
@@ -300,12 +307,14 @@
     if (MODE !== "mini" || !collapsed) return;
     collapsed = false; $("wrap").classList.remove("collapsed");
     var w = WINS[cfg.win] || WINS.s;
+    fp.call("blur", { on: true }).catch(function () {});                  // kaca kembali saat rak terbuka
     fp.call("resize", { w: w[0], h: w[1], place: "expand" }).catch(function () {});
     loadItems();
   }
   function collapse() {
     if (MODE !== "mini" || collapsed) return;
     collapsed = true; hideCtx(); draft = null; $("panel").classList.remove("show"); $("wrap").classList.add("collapsed");
+    fp.call("blur", { on: false }).catch(function () {});                 // tile kecil tanpa efek kaca
     resizeTile();
   }
   if (MODE === "mini") {
@@ -425,6 +434,7 @@
   /* ---- impor: seret berkas dari luar ke rak ---- */
   function report(r) {
     var n = (r.moved || []).length, f = (r.failed || []).length;
+    if (MODE === "mini" && collapsed) { pulse(n > 0 && f === 0); return; }   // tanpa teks; pesan perkenalan menunggu sampai rak dibuka
     if (!n && !f) { toast("Tidak ada berkas yang bisa dipindahkan."); return; }
     var msg = n + " item dipindahkan ke " + cfg.board + (f ? ", " + f + " gagal" : "") + ".";
     if (!cfg.noticed) { msg += " File asli dipindahkan dari lokasi lamanya. Seret item ke luar rak untuk mengeluarkannya lagi."; cfg.noticed = true; saveCfg(); toast(msg, 7000); }
@@ -432,7 +442,7 @@
   }
   function runImport(fn) {
     toast("Memindahkan...", 60000);
-    fn().then(function (r) { report(r); return loadItems(); }).catch(function (e) { toast("Gagal: " + e.message); });
+    fn().then(function (r) { report(r); return loadItems(); }).catch(function (e) { if (MODE === "mini" && collapsed) pulse(false); else toast("Gagal: " + e.message); });
   }
   var depth = 0, wrap = $("wrap");
   wrap.addEventListener("dragenter", function (e) { e.preventDefault(); depth++; wrap.classList.add("drag"); });
@@ -564,7 +574,7 @@
   if (!fp.hasHost) {
     $("body").innerHTML = '<div class="empty"><b>Rak berjalan lewat Featherpaper</b>Nyalakan widget ini dari tab Widget di aplikasi.</div>';
   } else {
-    if (MODE === "mini") resizeTile().then(function () { renderTile(); }); else applyWin();
+    if (MODE === "mini") { fp.call("blur", { on: false }).catch(function () {}); resizeTile().then(function () { renderTile(); }); } else applyWin();
     fp.call("root").then(function (r) { rootAbs = r.path || ""; renderTile(); }).catch(function () {});
     loadBoards().catch(function (e) { toast("Gagal memuat: " + e.message, 8000); });
   }

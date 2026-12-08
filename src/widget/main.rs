@@ -1,4 +1,4 @@
-// Featherpaper widget host 1.0.0
+// Featherpaper widget host 1.1.1
 //
 // Satu proses = satu widget: jendela tanpa bingkai berisi WebView2 yang membuka widgets\<nama>.html.
 // Pemakaian:
@@ -93,6 +93,8 @@ static BEEP_CODE: AtomicU32 = AtomicU32::new(0x40);
 static PREVIEW: AtomicBool = AtomicBool::new(false);
 /// Widget selalu di atas (Dock): disembunyikan saat monitornya tertutup aplikasi fullscreen.
 static TOPMOST: AtomicBool = AtomicBool::new(false);
+/// Blur kaca boleh dinyalakan (widget kaca, blur tidak dimatikan di Pengaturan, bukan pratinjau).
+static BLUR_ALLOWED: AtomicBool = AtomicBool::new(false);
 /// Posisi asli widget ringkas (Rak mini) sebelum membesar; dipakai untuk kembali saat mengecil dan untuk save_pos.
 static SAVED_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static PREVIEW_OUT: OnceLock<PathBuf> = OnceLock::new();
@@ -224,7 +226,13 @@ fn windows_build() -> u32 {
 
 /// Blur di belakang jendela. 3 = ACCENT_ENABLE_BLURBEHIND, 19 = WCA_ACCENTPOLICY. Warna tint dibuat oleh halaman (CSS).
 unsafe fn enable_blur(hwnd: HWND) {
-    let mut accent = AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 };
+    set_blur(hwnd, true);
+}
+
+/// Nyalakan (3 = ACCENT_ENABLE_BLURBEHIND) atau matikan (0 = ACCENT_DISABLED) blur kaca saat widget berjalan.
+/// Dipakai Rak mini: tanpa efek kaca saat mengecil menjadi tile, kaca kembali saat membuka.
+unsafe fn set_blur(hwnd: HWND, on: bool) {
+    let mut accent = AccentPolicy { state: if on { 3 } else { 0 }, flags: 0, color: 0, anim: 0 };
     let mut data = CompositionAttrData {
         attr: 19,
         data: &mut accent as *mut AccentPolicy as *mut core::ffi::c_void,
@@ -612,6 +620,13 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
         place_window(hwnd, w, h, mode, margin);
         Ok(serde_json::json!({}))
+    } else if op == "blur" {
+        // {"on": true/false}: hanya berlaku kalau blur memang diizinkan untuk widget ini.
+        let on = req.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+        if BLUR_ALLOWED.load(Ordering::Relaxed) {
+            set_blur(hwnd, on);
+        }
+        Ok(serde_json::json!({}))
     } else if op == "menu" && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         Ok(show_menu(hwnd, &req))
     } else if op == "drop" || op == "dropPaths" {
@@ -906,6 +921,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let blur = glass && blur_enabled();
+    BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
     if preview {

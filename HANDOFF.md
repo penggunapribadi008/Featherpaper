@@ -361,3 +361,10 @@ JS lolos `node --check`; Rak penuh dan Rak mini diuji di Chromium headless denga
 ### Belum dikerjakan / risiko
 - Seret keluar hanya mengeluarkan ke Desktop (tidak menjatuhkan ke folder tujuan lain); seret ke jendela aplikasi lain tidak dikenali.
 - Setelah dikunci, item masih bisa diatur urutannya dan dihapus lewat klik kanan (kunci hanya untuk posisi dan tombol X/pengaturan).
+
+
+## Pembaruan 7 Des 2026 (v1.1.1): Rak mini tanpa kaca saat kecil, tanpa notifikasi saat kecil
+Masukan: (1) saat mode mini kecil, hilangkan border dan efek kaca; (2) notifikasi di tengah tile saat memasukkan app mengganggu.
+- Efek kaca berasal dari blur tingkat jendela (`SetWindowCompositionAttribute`), jadi CSS saja tidak cukup. Host: `set_blur(hwnd, on)` (state 3 = nyala, 0 = ACCENT_DISABLED), op bridge `blur` `{on}` (tanpa izin khusus), dibatasi `BLUR_ALLOWED` (widget kaca, blur tidak dimatikan di Pengaturan, bukan pratinjau). `fp-rak.js` memanggil `blur:false` saat mulai/mengecil dan `blur:true` saat membuka. CSS: `.wrap.collapsed` transparan tanpa bingkai (`.wrap.collapsed.drag` tetap menyorot saat file diseret), nama tile diberi `text-shadow` supaya terbaca di wallpaper terang, gambar tile membesar sedikit saat hover.
+- Notifikasi: `toast()` tidak melakukan apa pun saat Rak mini kecil, `.toast` disembunyikan lewat CSS; gantinya `pulse()` (animasi membesar bila berhasil, bergetar bila gagal). Pesan perkenalan "file dipindahkan dari lokasi lamanya" tidak ditandai sudah tampil (`cfg.noticed`) sampai rak dibuka.
+- Risiko: pada Windows 10 efek blur yang dimatikan lewat accent state 0 belum teruji di PC pengguna; kalau ada sisa persegi gelap, ganti ke DWM `DwmEnableBlurBehindWindow` atau sembunyikan region jendela di sekitar gambar.

@@ -75,3 +75,14 @@ body.locked #gear, body.locked #close { visibility: hidden; pointer-events: none
 .lockc { position: absolute; top: 3px; right: 3px; width: 24px; height: 24px; border: 0; background: none; border-radius: 8px; color: var(--muted); opacity: 0; cursor: pointer; display: grid; place-items: center; padding: 0; z-index: 3; }
 .lockc:hover { opacity: 1; background: var(--chip-hover); color: #fff; }
 .lockc svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- Rak mini saat kecil: tanpa kaca, tanpa batas; hanya gambar dan nama ---- */
+.wrap.collapsed { background: transparent; border-color: transparent; }
+.wrap.collapsed .toast { display: none !important; }
+.ctile .tname { text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+.timg { transition: transform .12s ease-out; }
+.ctile:hover .timg { transform: scale(1.06); }
+.timg.pulse { animation: rpulse .5s ease-out; }
+.timg.shake { animation: rshake .35s; }
+@keyframes rpulse { 0% { transform: scale(1); } 40% { transform: scale(1.18); } 100% { transform: scale(1); } }
+@keyframes rshake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
