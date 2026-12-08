@@ -2847,7 +2847,8 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let avail_w = ui.available_width() - 4.0;
             let gap = 22.0;
-            let cols = (((avail_w + gap) / (250.0 + gap)).floor() as usize).max(1);
+            // Galeri widget: 5 kolom di jendela lebar, 4 kolom di jendela sempit.
+            let cols: usize = if avail_w >= 900.0 { 5 } else { 4 };
             let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
             let pad = 10.0;
             let img_w = card_w - pad * 2.0;

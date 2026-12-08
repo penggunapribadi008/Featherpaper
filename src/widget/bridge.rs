@@ -398,13 +398,36 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
 
         // Dialog pilih berkas (alternatif seret-lepas). Hasilnya jalur absolut untuk op "import".
         "pick" => {
-            let picked = rfd::FileDialog::new().set_title("Pilih berkas untuk dimasukkan ke Rak").pick_files();
+            let image_only = text_arg(req, "filter") == "image";
+            let single = req.get("single").and_then(|v| v.as_bool()).unwrap_or(false);
+            let title = if image_only { "Pilih gambar" } else { "Pilih berkas untuk dimasukkan ke Rak" };
+            let mut dlg = rfd::FileDialog::new().set_title(title);
+            if image_only {
+                dlg = dlg.add_filter("Gambar", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"]);
+            }
+            let picked: Option<Vec<PathBuf>> = if single { dlg.pick_file().map(|p| vec![p]) } else { dlg.pick_files() };
             let paths: Vec<String> = picked
                 .unwrap_or_default()
                 .into_iter()
                 .map(|p| p.to_string_lossy().to_string())
                 .collect();
             Ok(json!({ "paths": paths }))
+        }
+
+        // Salin (bukan pindah) satu berkas dari jalur absolut ke dalam folder data. Dipakai untuk gambar tile Rak mini.
+        "copy" => {
+            need_launch()?;
+            let src = PathBuf::from(text_arg(req, "src"));
+            let ok_size = std::fs::metadata(&src).map(|m| m.is_file() && m.len() <= 25 * 1024 * 1024).unwrap_or(false);
+            if !ok_size {
+                return Err("berkas tidak ditemukan atau terlalu besar".into());
+            }
+            let dst = target()?;
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+            Ok(json!({}))
         }
 
         "import" => {

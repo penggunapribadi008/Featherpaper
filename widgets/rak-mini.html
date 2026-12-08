@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="fp-title" content="Rak mini">
-<meta name="fp-desc" content="Rak kecil di desktop: klik untuk membuka isinya (aplikasi dan file yang kamu masukkan), klik di luar untuk menutup. Bisa ditambah salinannya.">
-<meta name="fp-size" content="96x112">
+<meta name="fp-desc" content="Rak kecil berbentuk tile persegi di desktop dengan satu gambar (bawaan atau unggahanmu): klik untuk membuka isinya, klik di luar untuk menutup. Bisa ditambah salinannya.">
+<meta name="fp-size" content="88x88">
 <meta name="fp-glass" content="1">
 <meta name="fp-perm" content="launch">
 <meta name="fp-multi" content="1">
@@ -14,18 +14,18 @@
 </head>
 <body data-mode="mini">
 <div class="wrap" id="wrap">
-  <div class="ctile" id="tile"><div class="badge" id="badge"></div><div class="mosaic" id="mosaic"></div><div class="tname" id="tname"></div></div>
+  <div class="ctile" id="tile"><button class="lockc" id="lockc" title="Kunci posisi"><svg class="lk-off" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg><svg class="lk-on" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button><div class="timg" id="timg"></div><div class="tname" id="tname"></div></div>
   <div class="top" id="drag">
     <h1 id="title">Rak</h1>
     <button class="ib" id="collapse" title="Kecilkan"><svg viewBox="0 0 24 24"><path d="M6 14l6-6 6 6"/></svg></button>
+    <button class="ib lockbtn" id="lock" title="Kunci posisi (sembunyikan tombol X dan pengaturan)"><svg class="lk-off" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg><svg class="lk-on" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
     <button class="ib" id="gear" title="Pengaturan"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
     <button class="ib" id="close" title="Tutup widget"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div class="boards" id="boards"></div>
   <div class="body" id="body"></div>
-  <div class="foot"><span id="count"></span><button class="btn ghost" id="addFile">Tambah file</button></div>
 
-  <section class="panel" id="panel"><div class="pbody" id="pbody"></div></section>
+  <section class="panel" id="panel"><div class="pbody" id="pbody"></div><div class="pfoot"><button class="btn ghost" id="pCancel">Batal</button><button class="btn" id="pApply">Terapkan</button></div></section>
   <div class="ctx" id="ctx"></div>
   <div class="modal" id="modal"><div class="box"><h3 id="mTitle"></h3><input class="field" id="mInput" maxlength="80" autocomplete="off"><div class="acts"><button class="btn ghost" id="mCancel">Batal</button><button class="btn" id="mOk">OK</button></div></div></div>
   <div class="toast" id="toast" hidden></div>

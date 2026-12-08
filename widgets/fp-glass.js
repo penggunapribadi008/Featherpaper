@@ -31,7 +31,7 @@
       var top = document.getElementById("drag");
       if (top) {
         top.addEventListener("mousedown", function (e) {
-          if (e.button === 0 && !e.target.closest("button,input,textarea,.nodrag")) fp.post("drag");
+          if (e.button === 0 && !document.body.classList.contains("locked") && !e.target.closest("button,input,textarea,.nodrag")) fp.post("drag");
         });
       }
       var c = document.getElementById("close");

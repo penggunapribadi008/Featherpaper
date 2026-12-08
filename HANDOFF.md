@@ -335,3 +335,29 @@ Hanya didiskusikan, belum dibuat. Temuan:
 - Ikon `.lnk` bisa memakai tanda panah pintasan; ikon aplikasi Store bisa umum (lihat catatan Dock).
 - Salinan hanya untuk widget bawaan yang bertanda `fp-multi` (Rak dan Rak mini); widget lain belum.
 - Blur (kaca) pada jendela yang membesar/mengecil mengikuti ukuran jendela baru (region dihitung ulang di WM_SIZE).
+
+
+## Pembaruan 7 Des 2026 (v1.1.0): perbaikan Rak dan Rak mini (10 masukan)
+**Belum dikompilasi.** Build 1.0.0 sempat gagal dua kali: (a) `self.save()` di dalam `update` memanggil `eframe::App::save` (diganti `save_config(&self.cfg)`), (b) `CreateStreamOnHGlobal` tidak ada di `Win32::System::Com` (diganti `SHCreateMemStream(None)` dari `Win32::UI::Shell`). Kedua perbaikan itu sudah ada di berkas yang dikirim bersama versi ini; kompilasi tahap berikutnya (borrow checker dll.) masih belum terbukti.
+
+### Masukan pengguna dan penyelesaiannya
+1. **Ganti nama Rak:** kolom "Nama rak" di Pengaturan, klik kanan judul rak (menu native), dan klik kanan tile Rak mini.
+2. **Tile Rak mini = satu gambar:** 8 gambar bawaan (`MGLYPH`) + 6 warna, atau unggah sendiri (`pick` dengan `filter:"image"`, lalu op baru `copy` ke `<DATA>/_icon.<ext>`); gambar unggahan yang gagal dimuat kembali ke gambar bawaan (`mountTileImage`).
+3. **Urutan item bisa digeser** (urutan manual di `.order.json` per papan, urutan bawaan sekarang Manual) dan **bilah gulir isi rak disembunyikan** (`scrollbar-width: none`, roda mouse tetap bekerja).
+4. **Penutupan Rak mini lebih cepat:** jeda 250 ms dan cek `hasFocus` dihapus; menutup langsung saat `blur`. (Kalau masih terasa lambat, langkah berikut: host mengirim peristiwa WM_ACTIVATE ke halaman.)
+5. **Kolom:** isi rak memakai kolom tetap (3-6, bawaan 4) lewat `--cols`; galeri di tab Widget (egui) 5 kolom di jendela lebar (>= 900 px) dan 4 kolom di jendela sempit.
+6. **Tile Rak mini persegi 1:1:** 72/88/112 px (`TILES`), `resize` dengan `w == h`; meta `fp-size` 88x88.
+7. **Tab papan dan tombol "+" dihapus**: tab hanya tampil kalau ada >= 2 papan; papan baru/ganti nama/hapus/pilih papan aktif ada di Pengaturan. Pengaturan memakai `draft` dan baru berlaku setelah **Terapkan** (panel menutup); **Batal** membuang. Operasi papan (buat/ganti nama/hapus) langsung berlaku karena menyentuh berkas.
+8. **Tombol "Tambah file" dihapus** (memasukkan file hanya lewat seret-lepas).
+9. **Seret item keluar dari rak = keluarkan item** (pointer capture; lepas di luar jendela memanggil `eject` ke Desktop). Gambar ikon di dalam rak tidak lagi bisa diseret sebagai berkas gambar (`draggable=false`, `dragstart` dicegah, `pointer-events: none` pada `<img>`).
+10. **Gembok** di sebelah ikon pengaturan: tersembunyi (`opacity: 0`) sampai kursor di atasnya; terkunci = posisi tidak bisa digeser (`fp.bind` memeriksa `body.locked`; tile mini juga), tombol X dan pengaturan disembunyikan (`visibility: hidden` supaya posisi gembok tetap). Rak mini terkunci punya gembok di pojok kanan atas tile (juga tersembunyi sampai kursor di sana).
+
+### Perubahan berkas
+`widgets/fp-rak.js` (ditulis ulang), `fp-rak.css`, `rak.html`, `rak-mini.html`, `fp-glass.js` (drag header menghormati kunci), `src/widget/bridge.rs` (op `copy`, `pick` dengan `filter`/`single`), `src/ui/main.rs` (kolom galeri, perbaikan `save`), `src/widget/main.rs` (perbaikan `SHCreateMemStream`), `Cargo.toml` 1.1.0.
+
+### Pengujian
+JS lolos `node --check`; Rak penuh dan Rak mini diuji di Chromium headless dengan host palsu: tab/+/tombol tambah file tidak ada, bilah gulir tidak ada, geser item menyimpan `.order.json`, seret ke luar memicu `eject`, gembok tersembunyi lalu muncul saat hover dan menyembunyikan X/pengaturan saat terkunci, Pengaturan baru berlaku setelah Terapkan (dan Batal membuang), tile Rak mini 88x88 dengan satu gambar, klik membuka (`expand`), Esc menutup (`collapse`), unggah gambar memanggil `copy`. Bagian native (dialog gambar, `copy`, penempatan expand/collapse) belum teruji di Windows.
+
+### Belum dikerjakan / risiko
+- Seret keluar hanya mengeluarkan ke Desktop (tidak menjatuhkan ke folder tujuan lain); seret ke jendela aplikasi lain tidak dikenali.
+- Setelah dikunci, item masih bisa diatur urutannya dan dihapus lewat klik kanan (kunci hanya untuk posisi dan tombol X/pengaturan).
