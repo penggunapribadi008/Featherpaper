@@ -640,6 +640,8 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let pw = n("popW",3000).min(w); let ph = n("popH",1400).min(h-bh);
     if w < 60 || h < 30 || bw < 60 || bh < 30 { return Err("ukuran dock tidak valid".into()); }
     place_window(hwnd,w,h,1,n("margin",60));
+    // Keep the host transparent even when the animation envelope is rectangular.
+    set_blur(hwnd, false);
     let mut rc = RECT::default(); GetClientRect(hwnd,&mut rc).map_err(|e| e.to_string())?;
     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
     let px = |x: i32| (x as f32*scale).round() as i32;
@@ -1045,7 +1047,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
-    let blur = glass && blur_enabled();
+    // Dock uses per-pixel transparency, not a rectangular DWM blur surface.
+    let blur = glass && name != "dock" && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1162,7 +1165,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )?;
 
         // Sudut membulat (Windows 11; di Windows 10 diabaikan). 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = bulat.
-        let pref: i32 = 2;
+        let pref: i32 = if name == "dock" { 1 } else { 2 };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWINDOWATTRIBUTE(33),
@@ -1182,7 +1185,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     set_blur(hwnd, false); // bening tanpa blur (tanpa ini jendela kaca jadi hitam pekat)
                 }
                 // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
-                if windows_build() < 22000 {
+                if name != "dock" && windows_build() < 22000 {
                     ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
                     apply_round_region(hwnd);
                 }
@@ -1244,6 +1247,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = settings.SetAreDevToolsEnabled(false);
         let _ = settings.SetIsStatusBarEnabled(false);
         let _ = settings.SetIsZoomControlEnabled(false);
+        if name == "dock" { let _ = controller.SetZoomFactor(1.0); }
 
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r)?;

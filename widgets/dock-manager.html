@@ -75,7 +75,7 @@
   function readState() {
     return fp.call("read", { path: FILE }).then(function (r) {
       var s = { items: [], cfg: Object.assign({}, DEF) };
-      if (r.text) { try { var j = JSON.parse(r.text); s.items = Array.isArray(j.items) ? j.items : []; s.cfg = Object.assign({}, DEF, j.cfg || {}); if (!s.cfg.compactV6) { if (s.cfg.size === 42) s.cfg.size = 36; if (s.cfg.zoom === 1.12) s.cfg.zoom = 1.08; s.cfg.compactV6 = true; } } catch (e) {} }
+      if (r.text) { try { var j = JSON.parse(r.text); s.items = Array.isArray(j.items) ? j.items : []; s.cfg = Object.assign({}, DEF, j.cfg || {}); if (!s.cfg.glassFix114) { s.cfg.size = 36; s.cfg.zoom = 1.08; s.cfg.margin = 12; s.cfg.tint = null; s.cfg.compactV6 = true; s.cfg.glassFix114 = true; } } catch (e) {} }
       return s;
     });
   }
