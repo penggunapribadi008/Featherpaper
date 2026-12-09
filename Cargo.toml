@@ -21,6 +21,7 @@ path = "src/widget/main.rs"
 required-features = ["widgets"]
 
 [features]
+native-dock = []
 widgets = ["dep:webview2-com"]
 # Dock: ikon asli dari shell Windows. Terpisah supaya kalau gagal dikompilasi, widget lain tetap terbuild.
 dock = ["widgets"]
@@ -70,3 +71,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Experimental native renderer; independent of the WebView2 widget host.
+[[bin]]
+name = "featherpaper-native-dock"
+path = "src/native/dock.rs"
+required-features = ["native-dock"]

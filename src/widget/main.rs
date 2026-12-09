@@ -40,13 +40,13 @@ use webview2_com::{
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWINDOWATTRIBUTE};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHCreateMemStream, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -544,7 +544,7 @@ unsafe fn dropped_paths(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<
 /// Ubah ukuran jendela widget (piksel 96-DPI) dan, kalau diminta, tempatkan di area kerja monitor:
 /// mode 1 = tengah bawah (di atas taskbar, jarak `margin`), mode 2 = tengah layar, 0 = posisi kiri-atas tetap.
 unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
-    let scale = GetDpiForSystem() as f32 / 96.0;
+    let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
     let pw = (w.clamp(60, 3000) as f32 * scale) as i32;
     let ph = (h.clamp(30, 1600) as f32 * scale) as i32;
     let mut r = RECT::default();
@@ -621,6 +621,40 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
     let _ = MoveWindow(hwnd, x, y, pw, ph, true);
 }
 
+/// Only the built-in dock may resize its native popup frame or change the shell.
+fn is_dock() -> bool { NAME.get().map_or(false, |n| n == "dock") }
+
+unsafe fn dock_limits(hwnd: HWND) -> Result<serde_json::Value, String> {
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO::default();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if !GetMonitorInfoW(mon, &mut mi).as_bool() { return Err("monitor tidak ditemukan".into()); }
+    let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+    Ok(serde_json::json!({"w": ((mi.rcMonitor.right-mi.rcMonitor.left) as f32/scale) as i32,
+        "h": ((mi.rcWork.bottom-mi.rcWork.top) as f32/scale) as i32}))
+}
+
+unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let n = |key: &str, max: i64| req.get(key).and_then(|v| v.as_i64()).unwrap_or(0).clamp(0,max) as i32;
+    let w = n("w",3000); let h = n("h",1600); let bw = n("barW",3000).min(w); let bh = n("barH",200).min(h);
+    let pw = n("popW",3000).min(w); let ph = n("popH",1400).min(h-bh);
+    if w < 60 || h < 30 || bw < 60 || bh < 30 { return Err("ukuran dock tidak valid".into()); }
+    place_window(hwnd,w,h,1,n("margin",60));
+    let mut rc = RECT::default(); GetClientRect(hwnd,&mut rc).map_err(|e| e.to_string())?;
+    let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+    let px = |x: i32| (x as f32*scale).round() as i32;
+    let left = (rc.right-px(bw))/2;
+    let bar = CreateRoundRectRgn(left,rc.bottom-px(bh),left+px(bw)+1,rc.bottom+1,px(bh),px(bh));
+    if bar.is_invalid() { return Err("region dock gagal".into()); }
+    if pw>0 && ph>0 {
+        let x = if req.get("popX").is_some() { px(n("popX",3000)).clamp(0,(rc.right-px(pw)).max(0)) } else { (rc.right-px(pw))/2 };
+        let pop = CreateRoundRectRgn(x,0,x+px(pw)+1,px(ph)+1,px(44),px(44));
+        if !pop.is_invalid() { let _ = CombineRgn(bar,bar,pop,RGN_OR); let _ = DeleteObject(pop); }
+    }
+    if SetWindowRgn(hwnd,bar,true) == 0 { let _ = DeleteObject(bar); return Err("region dock gagal diterapkan".into()); }
+    Ok(serde_json::json!({}))
+}
+
 /// Menu klik kanan native di dekat kursor. Hasil: {"id": nomor item yang dipilih, 0 = batal}.
 unsafe fn show_menu(hwnd: HWND, req: &serde_json::Value) -> serde_json::Value {
     let Ok(menu) = CreatePopupMenu() else {
@@ -676,6 +710,8 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
         place_window(hwnd, w, h, mode, margin);
         Ok(serde_json::json!({}))
+    } else if matches!(op.as_str(), "docklimits" | "dockframe") && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
+        if op == "docklimits" { dock_limits(hwnd) } else { dock_frame(hwnd,&req) }
     } else if op == "blur" {
         // {"on": true/false}: hanya berlaku kalau blur memang diizinkan untuk widget ini.
         let on = req.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -685,9 +721,9 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         Ok(serde_json::json!({}))
     } else if op == "menu" && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         Ok(show_menu(hwnd, &req))
-    } else if matches!(op.as_str(), "winlist" | "winact" | "winclose" | "startmenu" | "taskbar" | "reserve") {
+    } else if matches!(op.as_str(), "winlist" | "winact" | "winclose" | "startmenu" | "taskbar" | "reserve" | "system") {
         // Dock sebagai pengganti taskbar (app terbuka, sembunyikan taskbar asli, AppBar). Butuh izin launch.
-        if bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
+        if is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
             taskbar_op(hwnd, &req)
         } else {
             Err("izin launch diperlukan".to_string())
@@ -773,6 +809,8 @@ unsafe fn capture_preview() {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        #[cfg(feature = "taskbar")]
+        m if m == WM_APP + 0x31 => { if wparam.0 == 1 { taskbar::refresh_reserve(hwnd); } LRESULT(0) }
         WM_SIZE => {
             CTRL.with(|c| {
                 if let Some(ctrl) = c.borrow().as_ref() {
@@ -817,6 +855,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 TIMER_TICK => {
                     check_alarm(hwnd);
+                    #[cfg(feature = "taskbar")]
+                    if is_dock() { taskbar::tick(hwnd); }
                     // Cadangan kalau ada event yang terlewat: cek ulang tiap 5 detik.
                     if TICKS.fetch_add(1, Ordering::Relaxed) % 5 == 4 {
                         update_cover(hwnd);
@@ -1029,6 +1069,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some(g)
         };
 
+        #[cfg(feature = "taskbar")]
+        if name == "dock" && !preview { taskbar::restore_taskbar(); }
         let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null())?.into();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),

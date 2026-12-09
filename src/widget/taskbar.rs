@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
@@ -31,6 +31,8 @@ static LAST_FG: AtomicIsize = AtomicIsize::new(0);
 static HIDDEN_BY_US: AtomicBool = AtomicBool::new(false);
 /// Dock terdaftar sebagai AppBar.
 static APPBAR_ON: AtomicBool = AtomicBool::new(false);
+static RESERVED_HEIGHT: AtomicI32 = AtomicI32::new(0);
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static PIN_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 /// Kelas jendela yang bukan aplikasi (tidak tampil di taskbar).
@@ -210,21 +212,24 @@ unsafe fn winact(req: &Value) -> Result<Value, String> {
         return Err("jendela sudah tertutup".into());
     }
     let mode = req.get("mode").and_then(|v| v.as_str()).unwrap_or("toggle");
-    let active = h as isize == LAST_FG.load(Ordering::Relaxed);
+    let fg=GetForegroundWindow();
+    let active = fg == hwnd || (class_of(fg)=="FeatherpaperWidget" && h as isize == LAST_FG.load(Ordering::Relaxed));
     if IsIconic(hwnd).as_bool() {
         let _ = ShowWindow(hwnd, SW_RESTORE);
-        let _ = SetForegroundWindow(hwnd);
+        if !SetForegroundWindow(hwnd).as_bool() { return Err("Windows menolak aktivasi jendela".into()); }
     } else if mode == "toggle" && active {
         let _ = ShowWindow(hwnd, SW_MINIMIZE);
     } else {
-        let _ = SetForegroundWindow(hwnd);
+        if !SetForegroundWindow(hwnd).as_bool() { return Err("Windows menolak aktivasi jendela".into()); }
     }
     Ok(json!({}))
 }
 
 unsafe fn winclose(req: &Value) -> Result<Value, String> {
     let h = req.get("h").and_then(|v| v.as_i64()).ok_or("h kosong")?;
-    let _ = PostMessageW(hwnd_from(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+    let hwnd=hwnd_from(h);
+    if !IsWindow(hwnd).as_bool() { return Err("jendela sudah tertutup".into()); }
+    PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e|e.to_string())?;
     Ok(json!({}))
 }
 
@@ -259,22 +264,27 @@ fn new_abd() -> APPBARDATA {
 
 /// Sembunyikan taskbar asli: nyalakan auto-hide (supaya ruang kerja dibebaskan) lalu sembunyikan jendelanya.
 /// Keadaan semula disimpan di `%APPDATA%\Featherpaper\taskbar-state.txt`.
-pub unsafe fn hide_taskbar() {
+pub unsafe fn hide_taskbar() -> Result<(), String> {
+    if GetSystemMetrics(SM_CMONITORS) != 1 { return Err("Mode pengganti saat ini hanya mendukung satu monitor".into()); }
+    let trays=tray_windows();
+    if trays.is_empty() { return Err("taskbar Explorer tidak ditemukan".into()); }
     let mut d = new_abd();
     let state = SHAppBarMessage(4, &mut d) as u32; // ABM_GETSTATE
     let m = marker();
     if !m.exists() {
         if let Some(dir) = m.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let _ = std::fs::write(&m, state.to_string());
+        std::fs::write(&m, state.to_string()).map_err(|e| e.to_string())?;
     }
     d.lParam = LPARAM((state | 1) as isize); // ABS_AUTOHIDE
     SHAppBarMessage(10, &mut d); // ABM_SETSTATE
-    for w in tray_windows() {
+    for w in trays {
         let _ = ShowWindow(w, SW_HIDE);
+        TRAY_HWND.store(w.0 as isize,Ordering::Relaxed);
     }
     HIDDEN_BY_US.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Kembalikan taskbar asli ke keadaan semula. Aman dipanggil kapan pun (tidak berbuat apa-apa kalau tidak ada penanda).
@@ -301,14 +311,16 @@ unsafe fn reserve(hwnd: HWND, on: bool, height_px: i32) {
     let mut d = new_abd();
     d.hWnd = hwnd;
     if !on {
+        RESERVED_HEIGHT.store(0,Ordering::Relaxed);
         if APPBAR_ON.swap(false, Ordering::Relaxed) {
             SHAppBarMessage(1, &mut d); // ABM_REMOVE
         }
         return;
     }
+    RESERVED_HEIGHT.store(height_px,Ordering::Relaxed);
     if !APPBAR_ON.swap(true, Ordering::Relaxed) {
         d.uCallbackMessage = WM_APP + 0x31;
-        SHAppBarMessage(0, &mut d); // ABM_NEW
+        if SHAppBarMessage(0, &mut d)==0 { APPBAR_ON.store(false,Ordering::Relaxed); return; } // ABM_NEW
     }
     let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     let mut mi = MONITORINFO::default();
@@ -324,6 +336,36 @@ unsafe fn reserve(hwnd: HWND, on: bool, height_px: i32) {
     SHAppBarMessage(3, &mut d); // ABM_SETPOS
 }
 
+pub unsafe fn refresh_reserve(hwnd: HWND) {
+    let h=RESERVED_HEIGHT.load(Ordering::Relaxed); if h>0 { reserve(hwnd,true,h); }
+}
+/// Reapply after Explorer recreation; do not continually fight a visible native Start/quick panel.
+pub unsafe fn tick(hwnd: HWND) {
+    if !HIDDEN_BY_US.load(Ordering::Relaxed) { return; }
+    if GetSystemMetrics(SM_CMONITORS)!=1 { cleanup(hwnd); crate::DOCK_FULL.store(false,Ordering::Relaxed); return; }
+    if let Some(tray)=tray_windows().first().copied() {
+        if TRAY_HWND.load(Ordering::Relaxed)!=tray.0 as isize {
+            APPBAR_ON.store(false,Ordering::Relaxed);
+            if hide_taskbar().is_ok() { refresh_reserve(hwnd); }
+        }
+    }
+}
+
+unsafe fn system_action(req: &Value) -> Result<Value,String> {
+    let cmd=req.get("cmd").and_then(Value::as_str).unwrap_or("");
+    let key=match cmd { "taskview"=>Some(0x09), "desktop"=>Some(0x44), "notifications"=>Some(0x4e), "quick"=>Some(0x41), "tray"=>Some(0x42), _=>None };
+    if let Some(key)=key {
+        keybd_event(0x5b,0,KEYBD_EVENT_FLAGS(0),0);
+        keybd_event(key,0,KEYBD_EVENT_FLAGS(0),0);
+        keybd_event(key,0,KEYEVENTF_KEYUP,0);
+        keybd_event(0x5b,0,KEYEVENTF_KEYUP,0);
+    } else {
+        let uri=match cmd {"sound"=>"ms-settings:sound", "network"=>"ms-settings:network", "wifi"=>"ms-settings:network-wifi", "bluetooth"=>"ms-settings:bluetooth", "power"=>"ms-settings:powersleep", _=>return Err("aksi sistem tidak dikenal".into())};
+        std::process::Command::new("explorer.exe").arg(uri).spawn().map_err(|e|e.to_string())?;
+    }
+    Ok(json!({}))
+}
+
 /// Dipanggil saat jendela Dock ditutup: lepas AppBar dan kembalikan taskbar asli.
 pub unsafe fn cleanup(hwnd: HWND) {
     reserve(hwnd, false, 0);
@@ -335,6 +377,7 @@ pub unsafe fn cleanup(hwnd: HWND) {
 pub unsafe fn call(hwnd: HWND, req: &Value) -> Result<Value, String> {
     match req.get("op").and_then(|v| v.as_str()).unwrap_or("") {
         "winlist" => winlist(req),
+        "system" => system_action(req),
         "winact" => winact(req),
         "winclose" => winclose(req),
         "startmenu" => {
@@ -345,10 +388,11 @@ pub unsafe fn call(hwnd: HWND, req: &Value) -> Result<Value, String> {
         }
         "taskbar" => {
             let hide = req.get("hide").and_then(|v| v.as_bool()).unwrap_or(false);
-            crate::DOCK_FULL.store(hide, Ordering::Relaxed);
             if hide {
-                hide_taskbar();
+                hide_taskbar()?;
+                crate::DOCK_FULL.store(true, Ordering::Relaxed);
             } else {
+                crate::DOCK_FULL.store(false, Ordering::Relaxed);
                 restore_taskbar();
                 reserve(hwnd, false, 0);
             }
@@ -357,8 +401,9 @@ pub unsafe fn call(hwnd: HWND, req: &Value) -> Result<Value, String> {
         "reserve" => {
             let on = req.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
             let h96 = req.get("h").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 600) as f32;
-            let scale = windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.0;
+            let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
             reserve(hwnd, on, (h96 * scale) as i32);
+            if on && !APPBAR_ON.load(Ordering::Relaxed) { return Err("registrasi AppBar gagal".into()); }
             Ok(json!({}))
         }
         other => Err(format!("perintah taskbar tidak dikenal: {other}")),

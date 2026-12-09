@@ -58,13 +58,13 @@ jobs:
             done
           }
           # Urutan percobaan (fitur yang gagal dibuang satu per satu supaya yang lain tetap terpasang):
-          #   1) widgets,dock,taskbar,lnk   2) widgets,dock,lnk   3) widgets,dock   4) widgets
+          #   Taskbar wajib; hanya fitur lnk yang boleh dilepas.
           try_build() {  # $1 = daftar fitur
             cargo build --release --features "$1" --bin featherpaper-widget --message-format short 2> widget-build.log
             return $?
           }
           code=1
-          for feats in "widgets,dock,taskbar,lnk" "widgets,dock,lnk" "widgets,dock" "widgets"; do
+          for feats in "widgets,dock,taskbar,lnk" "widgets,dock,taskbar"; do
             echo "Build widget: fitur $feats"
             try_build "$feats"
             code=$?
