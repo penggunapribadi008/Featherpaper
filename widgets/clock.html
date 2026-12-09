@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="fp-title" content="Jam">
+<meta name="fp-desc" content="Jam desktop dengan tanggal, pilihan 12 atau 24 jam, dan detik opsional.">
+<meta name="fp-size" content="300x174">
+<meta name="fp-glass" content="1">
+<meta name="fp-surface" content="liquid">
+<meta name="fp-anchor" content="center">
+<title>Jam</title>
+<link rel="stylesheet" href="fp-glass.css">
+<link rel="stylesheet" href="dock-palette.css">
+<style>
+  .clock-card { position: relative; }
+  .clock-tools { justify-content: flex-end; height: 40px; padding: 6px 9px; }
+  .clock-face { flex: 1; min-height: 0; display: grid; place-content: center; gap: 4px; padding: 0 12px 15px; text-align: center; }
+  .clock-time { font-size: clamp(36px, 17vw, 52px); font-weight: 540; line-height: 1; letter-spacing: -.055em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .clock-time.with-seconds { font-size: clamp(27px, 13vw, 43px); }
+  .clock-period { color: var(--muted); margin-left: 5px; font-size: 13px; font-weight: 650; letter-spacing: 0; }
+  .clock-date { color: var(--muted); font-size: 13px; }
+  .clock-options {
+    position: absolute; z-index: 2; right: 12px; top: 38px;
+    display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line);
+    border-radius: 14px; background: var(--panel);
+  }
+  .clock-options label { display: flex; align-items: center; gap: 8px; }
+  .clock-options input { accent-color: var(--accent); }
+</style>
+</head>
+<body>
+<main class="wrap clock-card">
+  <div class="top clock-tools" id="drag">
+    <button class="ib" id="clock-settings" title="Pengaturan Jam" aria-label="Pengaturan Jam" aria-expanded="false" aria-controls="clock-options">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>
+    </button>
+    <button class="ib" id="close" title="Tutup Jam" aria-label="Tutup Jam">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="clock-face">
+    <time class="clock-time" id="clock-time"><span id="clock-digits"></span><span class="clock-period" id="clock-period" hidden></span></time>
+    <time class="clock-date" id="clock-date"></time>
+  </div>
+  <div class="clock-options" id="clock-options" hidden>
+    <label><input type="checkbox" id="clock-24h"> Format 24 jam</label>
+    <label><input type="checkbox" id="clock-seconds"> Tampilkan detik</label>
+  </div>
+</main>
+<script src="fp-glass.js"></script>
+<script>
+(function () {
+  "use strict";
+  var key = "featherpaper.clock";
+  var settings = {hour24:true, seconds:false};
+  try { settings = Object.assign(settings, JSON.parse(localStorage.getItem(key)) || {}); } catch (_) {}
+  var time = document.getElementById("clock-time"), digits = document.getElementById("clock-digits");
+  var period = document.getElementById("clock-period"), date = document.getElementById("clock-date");
+  var format = document.getElementById("clock-24h"), seconds = document.getElementById("clock-seconds");
+  var options = document.getElementById("clock-options"), toggle = document.getElementById("clock-settings");
+  var formatDate = new Intl.DateTimeFormat("id-ID", {dateStyle:"full"});
+  var formatTime, timer;
+
+  function tick() {
+    var now = new Date(), parts = formatTime.formatToParts(now);
+    digits.textContent = parts.filter(function(part){return part.type !== "dayPeriod";})
+      .map(function(part){return part.value;}).join("").trim();
+    var dayPeriod = parts.find(function(part){return part.type === "dayPeriod";});
+    period.hidden = !dayPeriod;
+    period.textContent = dayPeriod ? dayPeriod.value : "";
+    time.dateTime = [now.getHours(), now.getMinutes(), now.getSeconds()]
+      .map(function(number){return String(number).padStart(2,"0");}).join(":");
+    date.textContent = formatDate.format(now);
+    date.dateTime = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+      .map(function(number){return String(number).padStart(2,"0");}).join("-");
+    var interval = settings.seconds ? 1000 : 60000;
+    timer = setTimeout(tick, interval - (Date.now() % interval) + 25);
+  }
+  function updateClock() {
+    clearTimeout(timer);
+    var pattern = {hour:"2-digit", minute:"2-digit", hourCycle:settings.hour24 ? "h23" : "h12"};
+    if (settings.seconds) pattern.second = "2-digit";
+    formatTime = new Intl.DateTimeFormat("en-GB", pattern);
+    time.classList.toggle("with-seconds", settings.seconds);
+    tick();
+  }
+  function showOptions(show) {
+    options.hidden = !show;
+    toggle.setAttribute("aria-expanded", String(show));
+  }
+  format.checked = settings.hour24;
+  seconds.checked = settings.seconds;
+  options.onchange = function() {
+    settings = {hour24:format.checked, seconds:seconds.checked};
+    try { localStorage.setItem(key, JSON.stringify(settings)); } catch (_) {}
+    updateClock();
+  };
+  toggle.onclick = function(){showOptions(options.hidden);};
+  document.addEventListener("keydown", function(e) {
+    if (e.key === "Escape" && !options.hidden) {
+      showOptions(false);
+      toggle.focus();
+    }
+  });
+  fp.bind();
+  updateClock();
+})();
+</script>
+</body>
+</html>

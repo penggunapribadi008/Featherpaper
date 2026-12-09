@@ -6,6 +6,11 @@
 (function () {
   var q = new URLSearchParams(location.search);
   var blurOn = q.get("blur") !== "0";
+  var liquid = document.querySelector('meta[name="fp-surface"][content="liquid"]') !== null;
+  if (liquid) {
+    document.documentElement.classList.add("fp-liquid");
+    document.documentElement.dataset.theme = "auto";
+  }
   // Mode pratinjau (?preview=1): dipakai kartu di tab Widget. Halaman hanya TAMPIL: tidak boleh menulis
   // penyimpanan, tidak mengirim pesan ke program widget, dan memakai data contoh untuk Rak dan Journal.
   var preview = q.get("preview") === "1";
@@ -19,7 +24,7 @@
   }
   var fp = window.fp = {
     blurOn: blurOn,
-    defaultTint: blurOn ? 45 : 72,
+    defaultTint: liquid ? 62 : blurOn ? 45 : 72,
     preview: preview,
     inst: (/^[A-Za-z0-9_-]*$/.test(q.get("inst") || "") ? (q.get("inst") || "") : ""),
     post: function (m) { if (preview) return; try { window.chrome.webview.postMessage(m); } catch (e) {} },
@@ -76,6 +81,14 @@
       }, timeoutMs || 20000);
     });
   };
+  if (liquid && !preview && fp.hasHost) {
+    fp.call("read", {path:"Dock/dock.json"}).then(function(result) {
+      var settings = JSON.parse(result.text || "{}").cfg;
+      if (settings && ["auto","light","dark"].includes(settings.theme)) {
+        document.documentElement.dataset.theme = settings.theme;
+      }
+    }).catch(function(){});
+  }
   /* ---- Data contoh untuk pratinjau: Rak dan Journal tampil terisi tanpa menyentuh berkas pengguna ---- */
   if (preview) {
     var today = new Date();

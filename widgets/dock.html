@@ -36,7 +36,7 @@
   var hiddenDock = false, stripOnly = false, hideTimer = 0, settleTimer = 0, pointerInside = false, lastAnchor = 0, lastFrame = "", frameWidth = 0, visibleWidth = 0, exitingDock = false;
   var readyForAutoHide = false, trayContext = null;
   function autoEnabled(){return st.cfg.autoHide === true && ((previewing && !fp.preview) || st.cfg.hideTaskbar);}
-  function scheduleHide(){clearTimeout(hideTimer);if(readyForAutoHide&&autoEnabled()&&!exitingDock&&!panel&&!closingPanel&&!drag&&!busy&&!pointerInside)hideTimer=setTimeout(function(){if(!pointerInside&&!panel&&!closingPanel&&!drag&&!busy)setDockHidden(true);},clamp(Number(st.cfg.autoHideDelay)||700,200,3000));}
+  function scheduleHide(){clearTimeout(hideTimer);if(readyForAutoHide&&autoEnabled()&&!exitingDock&&!panel&&!closingPanel&&!drag&&!dropActive&&!busy&&!pointerInside)hideTimer=setTimeout(function(){if(!pointerInside&&!panel&&!closingPanel&&!drag&&!dropActive&&!busy)setDockHidden(true);},clamp(Number(st.cfg.autoHideDelay)||700,200,3000));}
   function setDockHidden(on){
     if(exitingDock || on===hiddenDock || (on&&!autoEnabled()))return;
     clearTimeout(hideTimer);clearTimeout(settleTimer);
@@ -860,34 +860,92 @@
       if (inserted.length || runningKey) {storeOrder(current);save();render();}
     });
   }
-  var launcherDrag = null;
+  var launcherDrag = null, dropActive = false, dropExit = 0, dropHover = 0, dropApp = null;
   function acceptsDrop(e) {
     return e.dataTransfer && (launcherDrag || Array.from(e.dataTransfer.types).includes("Files"));
   }
-  dockEl.addEventListener("dragover", function(e) {
-    if (!acceptsDrop(e)) return;
+  function setDropApp(app) {
+    if (dropApp === app) return;
+    clearTimeout(dropHover);
+    if (dropApp) dropApp.classList.remove("drop-app");
+    dropApp = app;
+    if (!app) return;
+    app.classList.add("drop-app");
+    dropHover = setTimeout(function() {
+      var windows = wsOf(app);
+      if (!windows.length) return;
+      var window = windows.find(function(item){return item.a;}) || windows[0];
+      action("winact", {h:window.h,mode:"focus"});
+    }, 480);
+  }
+  function finishDrop() {
+    clearTimeout(dropExit);
+    dropActive = false;
+    setDropApp(null);
+    clearPlacement();
+    scheduleHide();
+  }
+  function beginDrop(e) {
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
+    dropActive = true;
+    clearTimeout(dropExit);
+    clearTimeout(hideTimer);
+    if (hiddenDock) setDockHidden(false);
+  }
+  function dragOverDock(e) {
+    if (!acceptsDrop(e)) return;
+    beginDrop(e);
     edgeScroll(e.clientX);
-    showPlacement(dropIndex(e.clientX));
+    var app = launcherDrag ? null : e.target.closest(".it");
+    setDropApp(app);
+    if (app) clearPlacement();
+    else showPlacement(dropIndex(e.clientX));
+  }
+  function leaveDropArea(e) {
+    if (e.relatedTarget && e.relatedTarget.closest("#wrap,#edge")) return;
+    clearTimeout(dropExit);
+    setDropApp(null);
+    dropExit = setTimeout(finishDrop, 260);
+  }
+  ["dragenter","dragover"].forEach(function(event) {
+    dockEl.addEventListener(event, dragOverDock);
+    $("edge").addEventListener(event, function(e){if(acceptsDrop(e))beginDrop(e);});
   });
-  dockEl.addEventListener("dragleave", function(e) {
-    if (!e.relatedTarget || !dockEl.contains(e.relatedTarget)) clearPlacement();
+  dockEl.addEventListener("dragleave", leaveDropArea);
+  $("edge").addEventListener("dragleave", leaveDropArea);
+  $("edge").addEventListener("drop", function(e) {
+    if (!acceptsDrop(e)) return;
+    e.preventDefault();
+    finishDrop();
   });
   dockEl.addEventListener("drop", function(e) {
     if (!acceptsDrop(e)) return;
     e.preventDefault();
+    var app = e.target.closest(".it");
     var position = dropIndex(e.clientX), next = position.nodes[position.index];
     var before = next ? appKey(next) : null;
-    clearPlacement();
+    finishDrop();
     if (launcherDrag) {
       var item = launcherDrag;
       launcherDrag = null;
       closePanel();
       addPaths([item.abs], null, before, item.name);
     } else if (e.dataTransfer.files.length) {
-      fp.call("dropPaths", {}, Array.from(e.dataTransfer.files)).then(function(result) {
-        return addPaths((result.items || []).map(function(item){return item.path;}), null, before);
+      var files = Array.from(e.dataTransfer.files);
+      if (app) {
+        var pin = app.dataset.pin == null ? null : st.items[Number(app.dataset.pin)];
+        var running = wsOf(app).find(function(window){return window.e;});
+        var target = running ? running.e : pin && (pin.target || pin.p);
+        if (target) fp.call("dropOpen", {target:target}, files).catch(function(e){toast(e.message);});
+        else toast("Arahkan file ke ikon sampai jendelanya muncul, lalu jatuhkan file di sana.");
+        return;
+      }
+      fp.call("dropPaths", {}, files).then(function(result) {
+        var paths = (result.items || []).map(function(item){return item.path;})
+          .filter(function(path){return /[.](exe|lnk|url|appref-ms|website)$/i.test(path);});
+        if (paths.length) return addPaths(paths, null, before);
+        toast("Jatuhkan file di ikon aplikasi atau langsung di jendelanya.");
       }).catch(function(e){toast(e.message);});
     }
   });

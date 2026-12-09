@@ -17,6 +17,8 @@ html,body{font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webki
 #wrap .it .dot{bottom:3px;height:4px;width:5px}#wrap .it.act .dot{width:14px;background:var(--accent)}
 #wrap .it:is(:hover, .act) { background: transparent; }
 #wrap .it:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+#wrap .it.drop-app { outline: 1px solid var(--accent); outline-offset: -2px; }
+body.auto-enabled #edge { background: rgba(255,255,255,.01); }
 body.liquid-hidden #wrap #glass{inset:calc(var(--dock-height) + var(--dock-offset) - 3px) -12px calc(0px - var(--dock-offset)) -12px;border-radius:999px 999px 0 0;opacity:.14;box-shadow:none;backdrop-filter:blur(0px) saturate(100%) contrast(100%)}
 #wrap>.dock-left,#wrap>.lane,#wrap>.dock-right,#wrap>.dock-overflow{transition:transform var(--anim-duration) var(--ease-liquid)}
 body.liquid-hidden #wrap>.dock-overflow{transform:translateY(calc(var(--dock-height) + var(--dock-offset) + 7px));pointer-events:none}

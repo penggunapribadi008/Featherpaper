@@ -49,7 +49,7 @@
     board: "", size: "m", cols: 4, names: true, view: "grid", sort: "manual", dirsFirst: true,
     win: MODE === "mini" ? "s" : "m", tint: null, noticed: false, label: "", locked: false,
     autoClose: true, closeAfterOpen: true, tile: "m", tileNames: true,
-    mini: { kind: "builtin", glyph: "shelf", color: MCOLORS[0], file: "", v: 0 }
+    mini: { kind: "builtin", glyph: "shelf", color: MCOLORS[0], file: "", v: 0, glass: true }
   };
   var boards = [], items = [], order = [], busy = false, collapsed = MODE === "mini", draft = null, rootAbs = "", drag = null;
 
@@ -183,13 +183,16 @@
     if (m.kind === "custom" && m.file && rootAbs) {
       return '<img src="' + esc(fileUrl(rootAbs + "\\" + DATA + "\\" + m.file) + "?v=" + (m.v || 0)) + '" alt="" draggable="false">';
     }
-    return '<div class="gl" style="background-color:' + esc(m.color) + '"><svg viewBox="0 0 24 24">' + (MGLYPH[m.glyph] || MGLYPH.shelf) + "</svg></div>";
+    var color = /^#[\da-f]{6}$/i.test(m.color) ? m.color : MCOLORS[0];
+    var glass = m.glass !== false;
+    return '<div class="gl' + (glass ? ' liquid' : '') + '" style="--tile-color:' + color +
+      '"><svg viewBox="0 0 24 24">' + (MGLYPH[m.glyph] || MGLYPH.shelf) + "</svg></div>";
   }
   // Pasang gambar tile; kalau gambar unggahan gagal dimuat, kembali ke gambar bawaan.
   function mountTileImage(box, m) {
     box.innerHTML = tileImageHtml(m);
     var im = box.querySelector("img");
-    if (im) im.onerror = function () { box.innerHTML = tileImageHtml({ kind: "builtin", glyph: m.glyph, color: m.color }); };
+    if (im) im.onerror = function () { box.innerHTML = tileImageHtml(Object.assign({},m,{kind:"builtin"})); };
   }
   function renderTile() {
     if (MODE !== "mini") return;
@@ -562,7 +565,11 @@
         s.onclick = function () { draft.mini = Object.assign({}, draft.mini, { kind: draft.mini.kind === "custom" ? "builtin" : draft.mini.kind, color: c }); buildPanel(); };
         sw.appendChild(s);
       });
-      b.appendChild(row("Warna", null, sw));
+      b.appendChild(row("Efek kaca ikon", "Warna pilihan jadi semburat pada kaca", toggle(
+        function(){return draft.mini.glass !== false;},
+        function(value){draft.mini.glass=value;buildPanel();}
+      )));
+      b.appendChild(row("Warna ikon", null, sw));
       b.appendChild(pbtn("Unggah gambar sendiri...", function () {
         uploadTileImage(function (file) { draft.mini = Object.assign({}, draft.mini, { kind: "custom", file: file, v: Date.now() }); buildPanel(); });
       }));

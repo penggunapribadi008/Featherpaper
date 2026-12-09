@@ -30,7 +30,10 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    keybd_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_EXTENDEDKEY, VIRTUAL_KEY,
+};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, TreeScope_Descendants,
     UIA_AutomationIdPropertyId, UIA_InvokePatternId, UIA_NamePropertyId,
@@ -47,6 +50,94 @@ static HIDDEN_BY_US: AtomicBool = AtomicBool::new(false);
 static APPBAR_ON: AtomicBool = AtomicBool::new(false);
 static RESERVED_HEIGHT: AtomicI32 = AtomicI32::new(0);
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+pub(crate) const SHOW_DOCK_START: u32 = WM_APP + 0x33;
+static START_HOST: AtomicIsize = AtomicIsize::new(0);
+static WIN_TAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) unsafe fn install_start_hook(hwnd: HWND, module: HMODULE) -> windows::core::Result<HHOOK> {
+    START_HOST.store(hwnd.0 as isize, Ordering::Relaxed);
+    SetWindowsHookExW(WH_KEYBOARD_LL, Some(start_key_hook), module, 0)
+}
+
+unsafe extern "system" fn start_key_hook(code: i32, message: WPARAM, raw: LPARAM) -> LRESULT {
+    if code != HC_ACTION as i32 || !crate::DOCK_FULL.load(Ordering::Relaxed) {
+        WIN_TAP.store(0, Ordering::Relaxed);
+        return CallNextHookEx(None, code, message, raw);
+    }
+    let key = &*(raw.0 as *const KBDLLHOOKSTRUCT);
+    if key.flags.contains(LLKHF_INJECTED) {
+        return CallNextHookEx(None, code, message, raw);
+    }
+    let down = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+    let is_win = matches!(key.vkCode, 0x5b | 0x5c);
+    const CHORD: u32 = u32::MAX;
+    let pending = WIN_TAP.load(Ordering::Relaxed);
+    if down && is_win && pending == 0 {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let modified = [0x10, 0x11, 0x12, 0x5b, 0x5c].iter().any(|vk| GetAsyncKeyState(*vk) < 0);
+        WIN_TAP.store(if modified { CHORD } else { key.vkCode }, Ordering::Relaxed);
+    } else if down && pending != 0 && (!is_win || pending != key.vkCode) {
+        WIN_TAP.store(CHORD, Ordering::Relaxed);
+    } else if !down && is_win {
+        WIN_TAP.store(0, Ordering::Relaxed);
+        if pending == key.vkCode {
+            // Mask the native Start activation, then release the same Win key once.
+            // Shortcuts retain their physical Win key events.
+            let input = |vk, flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: flags, ..Default::default() },
+                },
+            };
+            let events = [
+                input(0xe8, KEYBD_EVENT_FLAGS(0)),
+                input(0xe8, KEYEVENTF_KEYUP),
+                input(key.vkCode as u16, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
+            ];
+            if SendInput(&events, std::mem::size_of::<INPUT>() as i32) == events.len() as u32 {
+                let host = HWND(START_HOST.load(Ordering::Relaxed) as *mut _);
+                let _ = PostMessageW(host, SHOW_DOCK_START, WPARAM(0), LPARAM(0));
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(None, code, message, raw)
+}
+
+pub(crate) unsafe fn open_drop(req: &Value, dropped: &[String]) -> Result<Value, String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::IShellItem2;
+
+    let target = req["target"].as_str().unwrap_or_default();
+    let exe = if crate::bridge::is_shell_app(target) {
+        let item: IShellItem2 = crate::bridge::shell_app(target)?.cast().map_err(|e| e.to_string())?;
+        const LINK_TARGET: PROPERTYKEY = PROPERTYKEY {
+            fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+            pid: 2,
+        };
+        let name = item.GetString(&LINK_TARGET).map_err(|_| {
+            "Arahkan file ke ikon sampai aplikasinya muncul, lalu jatuhkan file di jendela aplikasi.".to_string()
+        })?;
+        let path = name.to_string();
+        CoTaskMemFree(Some(name.0.cast()));
+        path.map_err(|e| e.to_string())?
+    } else if target.to_ascii_lowercase().ends_with(".lnk") {
+        lnk_target(target)
+    } else {
+        target.to_owned()
+    };
+    let exe = std::path::Path::new(&exe);
+    if !exe.is_absolute() || !exe.is_file() || !exe.extension().is_some_and(|suffix| suffix.eq_ignore_ascii_case("exe")) {
+        return Err("Aplikasi ini tidak menerima file langsung dari Dock. Jatuhkan file di jendela aplikasinya.".into());
+    }
+    let files: Vec<&str> = dropped.iter().filter_map(|file| {
+        let path = std::path::Path::new(file);
+        (path.is_absolute() && path.is_file()).then_some(file.as_str())
+    }).collect();
+    if files.is_empty() { return Err("File dari drag-and-drop tidak ditemukan".into()); }
+    std::process::Command::new(exe).args(files).spawn().map_err(|e| e.to_string())?;
+    Ok(json!({}))
+}
 static PIN_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 /// Kelas jendela yang bukan aplikasi (tidak tampil di taskbar).

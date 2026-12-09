@@ -6,17 +6,19 @@
 <meta name="fp-desc" content="Jurnal harian berlatar kaca. Satu catatan per hari, disimpan sebagai file Markdown di Dokumen\Featherpaper\Journal.">
 <meta name="fp-size" content="380x500">
 <meta name="fp-glass" content="1">
+<meta name="fp-surface" content="liquid">
 <title>Journal</title>
 <link rel="stylesheet" href="fp-glass.css">
+<link rel="stylesheet" href="dock-palette.css">
 <style>
   .top { height: 42px; }
   .datebar { display: flex; align-items: center; gap: 4px; padding: 0 12px 4px; flex: none; }
   .datebar .nav { width: 28px; height: 28px; border-radius: 8px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
-  .datebar .nav:hover { background: var(--chip-hover); color: #fff; }
+  .datebar .nav:hover { background: var(--chip-hover); color: var(--fg); }
   .datebar .date { flex: 1; background: var(--chip); border: 0; color: var(--fg); font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 10px; cursor: pointer; text-align: center; }
   .datebar .date:hover { background: var(--chip-hover); }
   .datebar .today { background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; padding: 4px 6px; border-radius: 8px; }
-  .datebar .today:hover { color: #fff; background: var(--chip); }
+  .datebar .today:hover { color: var(--fg); background: var(--chip); }
   .moodbar { display: flex; align-items: center; gap: 4px; padding: 2px 14px 8px; flex: none; }
   .moodbar button { width: 34px; height: 34px; border-radius: 10px; border: 1.5px solid transparent; background: var(--chip); cursor: pointer; font-size: 18px; line-height: 1; filter: grayscale(.85); opacity: .75; }
   .moodbar button:hover { opacity: 1; filter: none; }
@@ -24,7 +26,7 @@
   .moodbar .stat { margin-left: auto; font-size: 11px; color: var(--muted); text-align: right; line-height: 1.4; }
   .editor { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 14px; background: var(--chip); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
   .editor:focus-within { border-color: var(--accent); }
-  .editor input { background: none; border: 0; border-bottom: 1px solid rgba(255,255,255,.12); color: var(--fg); font: inherit; font-weight: 600; font-size: 15px; padding: 11px 14px 9px; outline: none; user-select: text; }
+  .editor input { background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--fg); font: inherit; font-weight: 600; font-size: 15px; padding: 11px 14px 9px; outline: none; user-select: text; }
   .editor input::placeholder, .editor textarea::placeholder { color: var(--muted); font-weight: 400; }
   .editor textarea { flex: 1; background: none; border: 0; color: var(--fg); font: inherit; line-height: 1.6; padding: 10px 14px; resize: none; outline: none; user-select: text; }
   .wrap[data-fs="s"] .editor textarea { font-size: 13px; }
@@ -33,9 +35,9 @@
   .wrap[data-font="serif"] .editor textarea, .wrap[data-font="serif"] .editor input { font-family: Georgia, "Times New Roman", serif; }
   .prompt { display: flex; align-items: center; gap: 8px; margin: 0 14px 6px; font-size: 12px; color: var(--muted); flex: none; min-height: 22px; }
   .prompt span { flex: 1; cursor: pointer; line-height: 1.35; }
-  .prompt span:hover { color: #fff; }
+  .prompt span:hover { color: var(--fg); }
   .prompt button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; border-radius: 6px; width: 24px; height: 24px; }
-  .prompt button:hover { color: #fff; background: var(--chip-hover); }
+  .prompt button:hover { color: var(--fg); background: var(--chip-hover); }
   .foot { display: flex; justify-content: space-between; padding: 6px 18px 12px; font-size: 12px; color: var(--muted); flex: none; }
 
   /* kalender dan pencarian: lapisan solid di atas editor */
@@ -44,20 +46,20 @@
   #calLayer { top: 78px; }   /* di bawah bilah tanggal supaya tombol tanggal tetap bisa ditekan */
   .cal-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   .cal-h b { font-size: 14px; font-weight: 600; }
-  .cal-h button { width: 28px; height: 28px; border-radius: 8px; border: 0; background: var(--chip); color: #fff; cursor: pointer; }
+  .cal-h button { width: 28px; height: 28px; border-radius: 8px; border: 0; background: var(--chip); color: var(--fg); cursor: pointer; }
   .cal-h button:hover { background: var(--chip-hover); }
   .cal-g { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
   .cal-g .dn { font-size: 10px; color: var(--muted); text-align: center; padding: 2px 0 4px; }
   .cal-g button { position: relative; aspect-ratio: 1; border-radius: 10px; border: 0; background: none; color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; }
   .cal-g button:hover { background: var(--chip-hover); }
-  .cal-g button.out { color: rgba(255,255,255,.28); }
+  .cal-g button.out { color: var(--text-muted); }
   .cal-g button.today { border: 1.5px solid var(--accent); }
   .cal-g button.sel { background: var(--accent); color: var(--ink); font-weight: 700; }
   .cal-g button.has::after { content: ""; position: absolute; left: 50%; bottom: 4px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--accent); }
   .cal-g button.sel.has::after { background: var(--ink); }
   .cal-foot { margin-top: auto; font-size: 12px; color: var(--muted); text-align: center; padding-top: 10px; }
   .res { flex: 1; overflow-y: auto; margin-top: 8px; }
-  .res button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid rgba(255,255,255,.07); color: var(--fg); font: inherit; padding: 9px 4px; cursor: pointer; }
+  .res button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--fg); font: inherit; padding: 9px 4px; cursor: pointer; }
   .res button:hover { background: var(--chip); }
   .res b { font-size: 12px; color: var(--accent); font-weight: 600; }
   .res span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.4; }

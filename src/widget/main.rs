@@ -848,6 +848,15 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         } else {
             Err("izin launch diperlukan".to_string())
         }
+    } else if op == "dropOpen" {
+        #[cfg(feature = "taskbar")]
+        if is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
+            taskbar::open_drop(&req, &dropped_paths(args))
+        } else {
+            Err("Dock tidak dapat membuka file untuk aplikasi ini".into())
+        }
+        #[cfg(not(feature = "taskbar"))]
+        Err("Fitur drag ke aplikasi tidak ikut terbuild".into())
     } else if op == "drop" || op == "dropPaths" {
         let dropped = dropped_paths(args);
         bridge::call(&req, &dropped)
@@ -929,6 +938,26 @@ unsafe fn capture_preview() {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        #[cfg(feature = "taskbar")]
+        taskbar::SHOW_DOCK_START => {
+            if is_dock() && DOCK_FULL.load(Ordering::Relaxed) {
+                let mut point = POINT::default();
+                let target = if wparam.0 == 0 && GetCursorPos(&mut point).is_ok() {
+                    dock_monitors().iter().position(|r| {
+                        (r.left..r.right).contains(&point.x) && (r.top..r.bottom).contains(&point.y)
+                    }).and_then(|index| dock_window(index)).unwrap_or(hwnd)
+                } else {
+                    hwnd
+                };
+                if target == hwnd {
+                    let _ = SetForegroundWindow(hwnd);
+                    post_widget_event("feather-start");
+                } else {
+                    let _ = PostMessageW(target, taskbar::SHOW_DOCK_START, WPARAM(1), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
         #[cfg(feature = "taskbar")]
         m if m == WM_APP + 0x31 => { if wparam.0 == 1 { taskbar::refresh_reserve(hwnd); } LRESULT(0) }
         #[cfg(feature = "taskbar")]
@@ -1189,8 +1218,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
-    // Dock uses per-pixel transparency, not a rectangular DWM blur surface.
-    let blur = glass && base_name != "dock" && blur_enabled();
+    let liquid_surface = base_name == "dock" || meta_content(&html_text, "fp-surface").as_deref() == Some("liquid");
+    let blur = glass && !liquid_surface && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1339,7 +1368,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     set_blur(hwnd, false); // bening tanpa blur (tanpa ini jendela kaca jadi hitam pekat)
                 }
                 // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
-                if base_name != "dock" && windows_build() < 22000 {
+                if base_name != "dock" && !liquid_surface && windows_build() < 22000 {
                     ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
                     apply_round_region(hwnd);
                 }
@@ -1514,10 +1543,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let _ = SetTimer(hwnd, TIMER_COVER, 400, None);
         }
 
+        #[cfg(feature = "taskbar")]
+        let start_hook = if dock_is_primary() && !preview {
+            taskbar::install_start_hook(hwnd, HMODULE(hinst.0)).ok()
+        } else {
+            None
+        };
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        #[cfg(feature = "taskbar")]
+        if let Some(hook) = start_hook {
+            let _ = UnhookWindowsHookEx(hook);
         }
     }
     Ok(())
