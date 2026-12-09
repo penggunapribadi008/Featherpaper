@@ -282,6 +282,19 @@ fn stop_widget(name: String) {
         run(false);
         std::thread::sleep(Duration::from_millis(1500));
         run(true);
+        // Dock bisa menyembunyikan taskbar Windows. Kalau prosesnya terpaksa dimatikan paksa, pulihkan taskbar
+        // (tidak berbuat apa-apa kalau sudah dipulihkan saat Dock ditutup normal).
+        if name == "dock" {
+            let exe = widget_exe();
+            if exe.exists() {
+                let _ = Command::new(exe)
+                    .arg("--restore-taskbar")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
     });
 }
 
@@ -596,10 +609,11 @@ fn thumb_path(item_path: &str) -> PathBuf {
     let h = item_path
         .bytes()
         .fold(0xcbf29ce484222325u64, |a, b| (a ^ b as u64).wrapping_mul(0x100000001b3));
-    thumbs_dir().join(format!("{h:016x}.png"))
+    // Akhiran -v2: thumbnail lama (320x180, aliasing) tidak dipakai lagi dan dibuat ulang dengan kualitas lebih baik.
+    thumbs_dir().join(format!("{h:016x}-v2.png"))
 }
 
-/// Ambil satu frame dengan mpv, kecilkan ke 320x180, simpan sebagai PNG.
+/// Ambil satu frame dengan mpv, kecilkan (Lanczos) ke maksimal 640x360, simpan sebagai PNG.
 fn make_thumb(item_path: &str) {
     if is_html(item_path) {
         return; // tidak ada frame yang bisa diambil mpv dari halaman web
@@ -631,7 +645,10 @@ fn make_thumb(item_path: &str) {
         .status();
     if let Ok(bytes) = std::fs::read(tmp.join("00000001.png")) {
         if let Ok(img) = image::load_from_memory(&bytes) {
-            let _ = img.thumbnail(320, 180).save(&out);
+            // resize + Lanczos3 (bukan thumbnail(): algoritma cepatnya menimbulkan tepi bergerigi/pecah). Tidak diperbesar.
+            let (iw, ih) = (img.width(), img.height());
+            let small = if iw > 640 || ih > 360 { img.resize(640, 360, image::imageops::FilterType::Lanczos3) } else { img };
+            let _ = small.save(&out);
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1665,6 +1682,15 @@ fn decode_icon() -> (Vec<u8>, usize, usize) {
     (img.into_raw(), w, h)
 }
 
+/// Logo untuk title bar (digambar 24 pt). egui tidak membuat mipmap, jadi PNG 256 px yang dikecilkan langsung
+/// terlihat bergerigi/pecah. Dikecilkan lebih dulu dengan Lanczos ke 96 px (cukup tajam sampai skala layar 300%).
+fn decode_icon_small() -> (Vec<u8>, usize, usize) {
+    let img = image::load_from_memory(ICON_PNG).expect("ikon rusak");
+    let img = img.resize(96, 96, image::imageops::FilterType::Lanczos3).to_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    (img.into_raw(), w, h)
+}
+
 /// Pasang font: Plus Jakarta Sans (folder `fonts` di samping exe) kalau ada, kalau tidak Segoe UI.
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -1724,7 +1750,7 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
-        let (rgba, w, h) = decode_icon();
+        let (rgba, w, h) = decode_icon_small();
         let icon = cc.egui_ctx.load_texture(
             "icon",
             egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba),
@@ -2714,7 +2740,13 @@ impl App {
                 }
                 let Ok(bytes) = std::fs::read(&path) else { continue };
                 let Ok(img) = image::load_from_memory(&bytes) else { continue };
-                let img = img.to_rgba8();
+                let mut img = img.to_rgba8();
+                // Potret widget (ukuran piksel asli jendela) lebih besar dari kartu. egui tanpa mipmap menampilkannya
+                // bergerigi, jadi dikecilkan lebih dulu (Triangle = rata-rata area, tanpa aliasing).
+                if img.width() > 360 {
+                    let nh = ((img.height() as f32) * 360.0 / img.width() as f32).round().max(1.0) as u32;
+                    img = image::imageops::resize(&img, 360, nh, image::imageops::FilterType::Triangle);
+                }
                 let (iw, ih) = (img.width() as usize, img.height() as usize);
                 let color = egui::ColorImage::from_rgba_unmultiplied([iw, ih], img.as_raw());
                 match self.widget_thumbs.get_mut(&w.name) {

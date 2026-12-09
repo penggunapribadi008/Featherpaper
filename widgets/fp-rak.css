@@ -80,9 +80,11 @@ body.locked #gear, body.locked #close { visibility: hidden; pointer-events: none
 .wrap.collapsed { background: transparent; border-color: transparent; }
 .wrap.collapsed .toast { display: none !important; }
 .ctile .tname { text-shadow: 0 1px 3px rgba(0,0,0,.8); }
-.timg { transition: transform .12s ease-out; }
-.ctile:hover .timg { transform: scale(1.06); }
-.timg.pulse { animation: rpulse .5s ease-out; }
-.timg.shake { animation: rshake .35s; }
-@keyframes rpulse { 0% { transform: scale(1); } 40% { transform: scale(1.18); } 100% { transform: scale(1); } }
-@keyframes rshake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+/* Logo tile TIDAK PERNAH bergerak atau membesar: hover = sedikit lebih terang, umpan balik = cincin tipis. */
+.ctile:hover .timg { filter: brightness(1.12); }
+.timg.pulse { animation: rring .5s ease-out; }
+.timg.shake { animation: rerr .5s ease-out; }
+@keyframes rring { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.7); } 100% { box-shadow: 0 0 0 5px rgba(255,255,255,0); } }
+@keyframes rerr { 0% { box-shadow: 0 0 0 0 rgba(255,138,128,.85); } 100% { box-shadow: 0 0 0 5px rgba(255,138,128,0); } }
+/* Saat rak ditutup/dibuka: tanpa animasi apa pun (kelas snap dipasang sebentar oleh fp-rak.js). */
+.wrap.snap, .wrap.snap * { transition: none !important; animation: none !important; }

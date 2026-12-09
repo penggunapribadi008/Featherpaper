@@ -122,7 +122,7 @@
     while (active < 4 && queue.length) {
       (function (job) {
         active++;
-        fp.call("icon", { target: job.abs, size: 128 }).then(function (r) {
+        fp.call("icon", { target: job.abs, size: 256 }).then(function (r) {
           if (r && r.abs) { iconUrl[job.abs] = fileUrl(r.abs); job.apply(iconUrl[job.abs]); } else iconFail[job.abs] = 1;
         }).catch(function () { iconFail[job.abs] = 1; }).then(function () { active--; pumpIcons(); });
       })(queue.shift());
@@ -303,8 +303,15 @@
 
   /* ---- mode ringkas: tile persegi, klik untuk membuka ---- */
   function resizeTile() { var s = tileSize(); return fp.call("resize", { w: s, h: s, place: "collapse" }).catch(function () {}); }
+  // Buka/tutup rak tanpa animasi: matikan semua transisi sebentar saat keadaan berganti.
+  var snapTimer = null;
+  function snap() {
+    var w = $("wrap"); w.classList.add("snap");
+    clearTimeout(snapTimer); snapTimer = setTimeout(function () { w.classList.remove("snap"); }, 500);
+  }
   function expand() {
     if (MODE !== "mini" || !collapsed) return;
+    snap();
     collapsed = false; $("wrap").classList.remove("collapsed");
     var w = WINS[cfg.win] || WINS.s;
     fp.call("blur", { on: true }).catch(function () {});                  // kaca kembali saat rak terbuka
@@ -313,6 +320,7 @@
   }
   function collapse() {
     if (MODE !== "mini" || collapsed) return;
+    snap();
     collapsed = true; hideCtx(); draft = null; $("panel").classList.remove("show"); $("wrap").classList.add("collapsed");
     fp.call("blur", { on: false }).catch(function () {});                 // tile kecil tanpa efek kaca
     resizeTile();

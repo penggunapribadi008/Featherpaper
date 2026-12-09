@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="fp-title" content="Dock">
-<meta name="fp-desc" content="Dock berlatar kaca untuk aplikasi dan file favoritmu. Seret app atau file ke sini supaya icon di desktop jadi rapi.">
+<meta name="fp-desc" content="Dock berlatar kaca: aplikasi dan file favoritmu, plus aplikasi yang sedang terbuka. Bisa menggantikan taskbar Windows. Seret app atau file ke sini supaya icon di desktop jadi rapi.">
 <meta name="fp-size" content="420x92">
 <meta name="fp-glass" content="1">
 <meta name="fp-perm" content="launch">
@@ -26,6 +26,16 @@
   .add:hover { color: #fff; border-color: #fff; background: var(--chip); }
   .empty { color: var(--muted); font-size: 13px; padding: 0 10px 14px; white-space: nowrap; }
   body.dropping .wrap { border-color: var(--accent); background: rgba(255,255,255,.18); }
+  /* Aplikasi yang sedang terbuka: titik kecil; jendela yang sedang aktif = garis pendek (bukan hanya beda warna). */
+  .it .dot { position: absolute; left: 50%; bottom: -8px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 3px; background: rgba(255,255,255,.9); display: none; pointer-events: none; }
+  .it.run .dot { display: block; }
+  .it.act .dot { width: 16px; margin-left: -8px; }
+  .it:focus-visible, .start:focus-visible, .add:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 14px; }
+  .sep { flex: none; width: 1px; align-self: stretch; margin: 6px 7px 10px; background: var(--line); }
+  .start { flex: none; width: calc(var(--s) * .78); height: calc(var(--s) * .78); margin: 0 calc(var(--g) / 2) calc(var(--s) * .06); border: 0; border-radius: 22%; background: var(--chip); color: #fff; display: grid; place-items: center; cursor: pointer; }
+  .start:hover { background: var(--chip-hover); }
+  .start svg { width: 50%; height: 50%; fill: currentColor; }
+  @media (prefers-reduced-motion: reduce) { .it { transition: none; } .it.err { animation: none; } }
 </style>
 </head>
 <body>
@@ -36,9 +46,14 @@
 (function () {
   "use strict";
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
-  var DEF = { size: 52, zoom: 1.35, tint: null, margin: 14, moveDesktop: true };
+  // showRunning: tampilkan aplikasi yang sedang terbuka. hideTaskbar: sembunyikan taskbar Windows asli (Dock jadi penggantinya).
+  // reserve: sisakan ruang di bawah layar supaya jendela yang di-maximize tidak menutupi Dock (hanya dengan hideTaskbar).
+  var DEF = { size: 52, zoom: 1.35, tint: null, margin: 14, moveDesktop: true, showRunning: true, hideTaskbar: false, reserve: true };
   var st = { items: [], cfg: Object.assign({}, DEF) };
   var rootAbs = "", lastMtime = 0, ignoreUntil = 0, iconUrl = {}, drag = null, busy = false;
+  var wins = [], grp = { pinned: [], un: [] }, order = {}, orderN = 0, lastStruct = "", taskbarOK = true, pollT = null, lastH = 92, shellSig = "";
+  var REDUCED = false;
+  try { REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) {}
 
   function $(id) { return document.getElementById(id); }
   function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; }
@@ -83,42 +98,129 @@
   /* ---- tampilan ---- */
   function size() { return Number(st.cfg.size) || 52; }
   function gap() { return Math.round(size() * 0.14); }
+  function startShown() { return !!st.cfg.hideTaskbar && taskbarOK && !fp.preview; }
   function layout() {
-    var s = size(), g = gap();
-    var w = st.items.length * (s + g) + (s * 0.62 + g) + 28;
-    if (!st.items.length) w = Math.max(w, 300);
+    var s = size(), g = gap(), nUn = grp.un.length;
+    var slots = st.items.length + nUn + (startShown() ? 1 : 0);
+    var w = slots * (s + g) + (nUn ? 15 : 0) + (s * 0.62 + g) + 28;
+    if (!slots) w = Math.max(w, 300);
     var h = Math.round(s * (Number(st.cfg.zoom) || 1.35)) + 24;
-    fp.call("resize", { w: Math.round(w), h: h, place: "bottom-center", margin: Number(st.cfg.margin) || 14 }).catch(function () {});
+    lastH = h;
+    return fp.call("resize", { w: Math.round(w), h: h, place: "bottom-center", margin: Number(st.cfg.margin) || 14 }).catch(function () {});
+  }
+  function baseName(exe) {
+    var n = nameOf(exe || "");
+    return n ? n.charAt(0).toUpperCase() + n.slice(1) : "";
   }
   function setIcon(box, it) {
-    var s = size();
+    var label = it.n || nameOf(it.p);
     function ph() {
-      var d = el("div", "ph", (nameOf(it.p).charAt(0) || "?").toUpperCase());
-      d.style.background = "hsl(" + hue(it.p) + ",45%,48%)";
+      var d = el("div", "ph"); d.textContent = (label.charAt(0) || "?").toUpperCase();
+      d.style.background = "hsl(" + hue(it.p || label) + ",45%,48%)";
       return d;
     }
     box.appendChild(ph());
+    if (!it.p) return;
     function use(url) {
       var img = new Image();
       img.onload = function () { box.innerHTML = ""; box.appendChild(img); };
       img.src = url;
     }
     if (iconUrl[it.p]) { use(iconUrl[it.p]); return; }
-    fp.call("icon", { target: it.p, size: Math.round(s * 2) }).then(function (r) {
+    // Ikon diminta 256 px (ukuran terbesar shell) lalu diperkecil halus oleh browser: tajam di layar HiDPI dan saat membesar.
+    fp.call("icon", { target: it.p, size: 256 }).then(function (r) {
       if (r && r.abs) { iconUrl[it.p] = fileUrl(r.abs); use(iconUrl[it.p]); }
     }).catch(function () { box.parentNode && box.parentNode.classList.add("missing"); });
   }
+
+  /* ---- aplikasi yang sedang terbuka ---- */
+  function groups() {
+    var pinned = st.items.map(function () { return []; }), un = {}, keys = [];
+    wins.forEach(function (w) {
+      if (w.pin >= 0 && pinned[w.pin]) { pinned[w.pin].push(w); return; }
+      var k = w.e || ("h" + w.h);
+      if (!un[k]) { un[k] = { key: k, exe: w.e, wins: [] }; keys.push(k); if (order[k] == null) order[k] = ++orderN; }
+      un[k].wins.push(w);
+    });
+    keys.sort(function (a, b) { return order[a] - order[b]; });   // urutan tetap = urutan pertama kali muncul
+    return { pinned: pinned, un: keys.map(function (k) { return un[k]; }) };
+  }
+  function wsOf(d) {
+    if (d.dataset.pin != null && d.dataset.pin !== "") return grp.pinned[Number(d.dataset.pin)] || [];
+    var g = grp.un.filter(function (x) { return x.key === d.dataset.key; })[0];
+    return g ? g.wins : [];
+  }
+  function paintRun() {
+    Array.prototype.forEach.call($("row").querySelectorAll(".it"), function (d) {
+      var ws = wsOf(d);
+      d.classList.toggle("run", ws.length > 0);
+      d.classList.toggle("act", ws.some(function (w) { return w.a; }));
+    });
+  }
+  function applyRun() {
+    grp = groups();
+    var sig = grp.un.map(function (g) { return g.key; }).join("|");
+    if (sig !== lastStruct) render(); else paintRun();
+  }
+  function pollWins() {
+    if (!taskbarOK || drag || busy || fp.preview || !fp.hasHost) return;
+    if (st.cfg.showRunning === false) { if (wins.length) { wins = []; applyRun(); } return; }
+    fp.call("winlist", { pins: st.items.map(function (i) { return i.p; }) }, null, 4000).then(function (r) {
+      wins = (r && r.wins) || []; applyRun();
+    }).catch(function (e) {
+      if (/tidak dikenal|tidak ikut terbuild/.test(String(e && e.message))) {   // build tanpa fitur taskbar: Dock tetap jalan biasa
+        taskbarOK = false; clearInterval(pollT); wins = []; applyRun();
+      }
+    });
+  }
+  function startPoll() { if (fp.preview || !fp.hasHost || pollT) return; pollT = setInterval(pollWins, 1000); pollWins(); }
+  function activateGroup(ws) {
+    if (!ws.length) return;
+    var ai = -1, target = ws[0], mode = "focus";
+    ws.forEach(function (w, i) { if (w.a) ai = i; });
+    if (ws.length === 1) mode = "toggle";                    // satu jendela: aktif -> minimalkan, kalau tidak -> tampilkan
+    else if (ai >= 0) target = ws[(ai + 1) % ws.length];     // beberapa jendela: klik berulang berpindah ke jendela berikutnya
+    var again = function () { setTimeout(pollWins, 150); };
+    fp.call("winact", { h: target.h, mode: mode }).then(again).catch(again);
+  }
+  // Windows Shell: sembunyikan taskbar asli + sisakan ruang (AppBar). Dipanggil lagi hanya kalau pengaturannya berubah.
+  function applyShell() {
+    if (fp.preview || !fp.hasHost || !taskbarOK) return;
+    var hide = !!st.cfg.hideTaskbar, res = hide && st.cfg.reserve !== false, margin = Number(st.cfg.margin) || 14;
+    var sig = [hide, res, lastH, margin].join("|");
+    if (sig === shellSig) return;
+    shellSig = sig;
+    fp.call("taskbar", { hide: hide }).then(function () { return layout(); }).then(function () {
+      return fp.call("reserve", { on: res, h: lastH + margin });
+    }).catch(function (e) {
+      if (/tidak dikenal|tidak ikut terbuild/.test(String(e && e.message))) { taskbarOK = false; render(); }
+    });
+  }
+
   function render() {
     var row = $("row"), s = size(), g = gap();
     document.documentElement.style.setProperty("--s", s + "px");
     document.documentElement.style.setProperty("--g", g + "px");
     fp.setTint(st.cfg.tint == null ? fp.defaultTint : st.cfg.tint);
+    grp = groups();
+    lastStruct = grp.un.map(function (x) { return x.key; }).join("|");
     row.innerHTML = "";
-    if (!st.items.length) row.appendChild(el("div", "empty", "Seret aplikasi atau file ke sini"));
+    if (startShown()) {
+      var sb = el("button", "start", '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5l7.5-1v7H3zM11.5 4.4L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.4z"/></svg>');
+      sb.title = "Menu Start"; sb.setAttribute("aria-label", "Menu Start");
+      sb.onclick = function () { fp.call("startmenu").catch(function () {}); };
+      row.appendChild(sb);
+    }
+    if (!st.items.length && !grp.un.length) row.appendChild(el("div", "empty", "Seret aplikasi atau file ke sini"));
     st.items.forEach(function (it, i) {
-      var d = el("div", "it"); d.title = it.n || nameOf(it.p);
+      var label = it.n || nameOf(it.p);
+      var d = el("div", "it"); d.title = label; d.dataset.pin = String(i);
+      d.setAttribute("role", "button"); d.tabIndex = 0; d.setAttribute("aria-label", label);
       var box = el("div"); box.style.cssText = "width:100%;height:100%"; d.appendChild(box);
       setIcon(box, it);
+      d.appendChild(el("i", "dot"));
+      function primary() { var ws = wsOf(d); if (ws.length) activateGroup(ws); else launch(it, d); }
+      d.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); primary(); } });
       d.addEventListener("pointerdown", function (e) { if (e.button === 0) { drag = { el: d, i: i, x0: e.clientX, moved: false }; d.setPointerCapture(e.pointerId); } });
       d.addEventListener("pointermove", function (e) {
         if (!drag || drag.el !== d) return;
@@ -133,15 +235,32 @@
           var ni = clamp(Math.round(dd.i + (e.clientX - dd.x0) / (size() + gap())), 0, st.items.length - 1);
           if (ni !== dd.i) { var m = st.items.splice(dd.i, 1)[0]; st.items.splice(ni, 0, m); save(); }
           render();
-        } else { launch(it, d); }
+        } else { primary(); }
       });
       d.addEventListener("pointercancel", function () { drag = null; d.classList.remove("drag"); render(); });
       d.addEventListener("contextmenu", function (e) { e.preventDefault(); itemMenu(it, i); });
       row.appendChild(d);
     });
-    var add = el("button", "add", "+"); add.title = "Kelola Dock";
+    if (grp.un.length) {
+      row.appendChild(el("div", "sep"));
+      grp.un.forEach(function (gp) {
+        var name = baseName(gp.exe) || gp.wins[0].t;
+        var d = el("div", "it un"); d.title = name; d.dataset.key = gp.key;
+        d.setAttribute("role", "button"); d.tabIndex = 0; d.setAttribute("aria-label", name);
+        var box = el("div"); box.style.cssText = "width:100%;height:100%"; d.appendChild(box);
+        setIcon(box, { p: gp.exe, n: name });
+        d.appendChild(el("i", "dot"));
+        function primary() { activateGroup(wsOf(d)); }
+        d.addEventListener("click", primary);
+        d.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); primary(); } });
+        d.addEventListener("contextmenu", function (e) { e.preventDefault(); runMenu(gp); });
+        row.appendChild(d);
+      });
+    }
+    var add = el("button", "add", "+"); add.title = "Kelola Dock"; add.setAttribute("aria-label", "Kelola Dock");
     add.onclick = openManager; row.appendChild(add);
-    layout();
+    paintRun();
+    layout().then(applyShell);
   }
 
   /* ---- aksi ---- */
@@ -151,15 +270,48 @@
     });
   }
   function openManager() { fp.call("openWidget", { name: "dock-manager" }).catch(function () {}); }
+  function short(t) { t = String(t || ""); return t.length > 48 ? t.slice(0, 47) + "\u2026" : t; }
+  function winItems(ws, items) {
+    ws.slice(0, 8).forEach(function (w, k) { items.push({ id: 100 + k, label: short(w.t) }); });
+    if (ws.length) items.push({ sep: true });
+  }
+  function closeItems(ws, items) {
+    if (ws.length === 1) items.push({ id: 8, label: "Tutup jendela" });
+    else if (ws.length > 1) items.push({ id: 8, label: "Tutup semua jendela (" + ws.length + ")" });
+  }
+  function winActions(ws, id) {            // id 100.. = tampilkan jendela, 8 = tutup. true kalau ditangani
+    if (id >= 100 && id < 108 && ws[id - 100]) { fp.call("winact", { h: ws[id - 100].h, mode: "focus" }).catch(function () {}); setTimeout(pollWins, 150); return true; }
+    if (id === 8) { ws.forEach(function (w) { fp.call("winclose", { h: w.h }).catch(function () {}); }); setTimeout(pollWins, 400); return true; }
+    return false;
+  }
+  function runMenu(gp) {                   // aplikasi terbuka yang belum ada di Dock
+    busy = true;
+    var items = [];
+    winItems(gp.wins, items);
+    if (gp.exe) items.push({ id: 20, label: "Sematkan ke Dock" });
+    closeItems(gp.wins, items);
+    fp.call("menu", { items: items }, null, 600000).then(function (r) {
+      busy = false;
+      if (winActions(gp.wins, r.id)) return;
+      if (r.id === 20 && gp.exe && !st.items.some(function (x) { return x.p.toLowerCase() === gp.exe; })) {
+        st.items.push({ p: gp.exe, n: baseName(gp.exe) }); save(); render();
+      }
+    }).catch(function () { busy = false; });
+  }
   function itemMenu(it, i) {
     busy = true;
-    var items = [{ id: 1, label: "Buka" }, { id: 2, label: "Tampilkan lokasi file" }, { sep: true }, { id: 3, label: "Hapus dari Dock" }];
+    var ws = grp.pinned[i] || [];
+    var items = [];
+    winItems(ws, items);
+    items.push({ id: 1, label: ws.length ? "Buka jendela baru" : "Buka" }, { id: 2, label: "Tampilkan lokasi file" }, { sep: true }, { id: 3, label: "Hapus dari Dock" });
     if (i > 0) items.push({ id: 4, label: "Pindah ke kiri" });
     if (i < st.items.length - 1) items.push({ id: 5, label: "Pindah ke kanan" });
+    if (ws.length) { items.push({ sep: true }); closeItems(ws, items); }
     items.push({ sep: true }, { id: 6, label: "Kelola Dock..." });
     fp.call("menu", { items: items }, null, 600000).then(function (r) {
       busy = false;
-      if (r.id === 1) launch(it, $("row").children[i] || document.body);
+      if (winActions(ws, r.id)) return;
+      if (r.id === 1) launch(it, $("row").querySelector('[data-pin="' + i + '"]') || document.body);
       else if (r.id === 2) fp.call("revealAbs", { target: it.p }).catch(function () {});
       else if (r.id === 3) { st.items.splice(i, 1); save(); render(); }
       else if (r.id === 4 || r.id === 5) { var j = i + (r.id === 4 ? -1 : 1), m = st.items.splice(i, 1)[0]; st.items.splice(j, 0, m); save(); render(); }
@@ -178,7 +330,7 @@
   /* ---- efek membesar saat kursor lewat ---- */
   var dockEl = $("wrap");
   dockEl.addEventListener("mousemove", function (e) {
-    if (drag) return;
+    if (drag || REDUCED) return;
     var z = Number(st.cfg.zoom) || 1.35, s = size(), reach = s * 2.4;
     Array.prototype.forEach.call($("row").querySelectorAll(".it"), function (it) {
       var r = it.getBoundingClientRect(), cx = r.left + r.width / 2;
@@ -227,7 +379,7 @@
   if (!fp.hasHost) {
     $("row").innerHTML = '<div class="empty">Dock berjalan lewat Featherpaper</div>';
   } else {
-    load().then(function () { render(); watch(); }).catch(function () { render(); });
+    load().then(function () { render(); watch(); startPoll(); }).catch(function () { render(); startPoll(); });
   }
 })();
 </script>

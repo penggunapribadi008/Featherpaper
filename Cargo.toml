@@ -1,6 +1,6 @@
 [package]
 name = "featherpaper"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2021"
 build = "build.rs"
 
@@ -24,6 +24,9 @@ required-features = ["widgets"]
 widgets = ["dep:webview2-com"]
 # Dock: ikon asli dari shell Windows. Terpisah supaya kalau gagal dikompilasi, widget lain tetap terbuild.
 dock = ["widgets"]
+# Taskbar: Dock menampilkan app yang sedang terbuka dan bisa menggantikan taskbar Windows. Terpisah supaya kalau gagal
+# dikompilasi, Dock (ikon asli) tetap terbuild.
+taskbar = ["dock"]
 
 [dependencies]
 webview2-com = { version = "0.33", optional = true }
@@ -42,6 +45,7 @@ features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",

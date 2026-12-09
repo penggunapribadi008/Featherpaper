@@ -53,6 +53,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 mod bridge;
 #[cfg(feature = "dock")]
 mod icons;
+#[cfg(feature = "taskbar")]
+mod taskbar;
 
 static NAME: OnceLock<String> = OnceLock::new();
 /// Mode wallpaper: HWND jendela wall milik engine (0 = mode widget biasa).
@@ -95,6 +97,9 @@ static PREVIEW: AtomicBool = AtomicBool::new(false);
 static TOPMOST: AtomicBool = AtomicBool::new(false);
 /// Blur kaca boleh dinyalakan (widget kaca, blur tidak dimatikan di Pengaturan, bukan pratinjau).
 static BLUR_ALLOWED: AtomicBool = AtomicBool::new(false);
+/// Dock menggantikan taskbar: penempatan "bottom-center" memakai tepi bawah monitor (bukan area kerja,
+/// karena area kerja sudah dikurangi ruang AppBar milik Dock sendiri).
+static DOCK_FULL: AtomicBool = AtomicBool::new(false);
 /// Posisi asli widget ringkas (Rak mini) sebelum membesar; dipakai untuk kembali saat mengecil dan untuk save_pos.
 static SAVED_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static PREVIEW_OUT: OnceLock<PathBuf> = OnceLock::new();
@@ -229,10 +234,19 @@ unsafe fn enable_blur(hwnd: HWND) {
     set_blur(hwnd, true);
 }
 
-/// Nyalakan (3 = ACCENT_ENABLE_BLURBEHIND) atau matikan (0 = ACCENT_DISABLED) blur kaca saat widget berjalan.
+/// Nyalakan blur kaca (3 = ACCENT_ENABLE_BLURBEHIND) atau buat jendela BENING tanpa blur.
 /// Dipakai Rak mini: tanpa efek kaca saat mengecil menjadi tile, kaca kembali saat membuka.
+/// Penting: JANGAN memakai state 0 (ACCENT_DISABLED). Latar WebView2 bening hanya terlihat bening selama jendela
+/// memakai komposisi alfa lewat accent; dengan state 0 DWM menggambar jendela buram, jadi muncul kotak HITAM
+/// membulat di sekitar tile (bug v1.1.1). State 2 (ACCENT_ENABLE_TRANSPARENTGRADIENT) dengan warna alfa ~0 dan
+/// flags 2 (pakai warna gradasi) tetap memakai komposisi alfa tetapi tanpa blur dan tanpa tint.
 unsafe fn set_blur(hwnd: HWND, on: bool) {
-    let mut accent = AccentPolicy { state: if on { 3 } else { 0 }, flags: 0, color: 0, anim: 0 };
+    let mut accent = if on {
+        AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }
+    } else {
+        // Alfa 1/255 (bukan 0 persis) supaya DWM tidak menganggapnya hitam penuh.
+        AccentPolicy { state: 2, flags: 2, color: 0x0100_0000, anim: 0 }
+    };
     let mut data = CompositionAttrData {
         attr: 19,
         data: &mut accent as *mut AccentPolicy as *mut core::ffi::c_void,
@@ -562,7 +576,7 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
         let mut mi = MONITORINFO::default();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(mon, &mut mi).as_bool() {
-            let wa = mi.rcWork;
+            let wa = if mode == 1 && DOCK_FULL.load(Ordering::Relaxed) { mi.rcMonitor } else { mi.rcWork };
             x = wa.left + ((wa.right - wa.left) - pw) / 2;
             y = if mode == 1 {
                 wa.bottom - ph - (margin.max(0) as f32 * scale) as i32
@@ -600,6 +614,15 @@ unsafe fn show_menu(hwnd: HWND, req: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "id": cmd.0 })
 }
 
+#[cfg(feature = "taskbar")]
+unsafe fn taskbar_op(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+    taskbar::call(hwnd, req)
+}
+#[cfg(not(feature = "taskbar"))]
+unsafe fn taskbar_op(_hwnd: HWND, _req: &serde_json::Value) -> Result<serde_json::Value, String> {
+    Err("fitur taskbar tidak ikut terbuild".to_string())
+}
+
 unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICoreWebView2WebMessageReceivedEventArgs, js: &str) {
     let req: serde_json::Value = match serde_json::from_str(js) {
         Ok(v) => v,
@@ -629,6 +652,13 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         Ok(serde_json::json!({}))
     } else if op == "menu" && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         Ok(show_menu(hwnd, &req))
+    } else if matches!(op.as_str(), "winlist" | "winact" | "winclose" | "startmenu" | "taskbar" | "reserve") {
+        // Dock sebagai pengganti taskbar (app terbuka, sembunyikan taskbar asli, AppBar). Butuh izin launch.
+        if bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
+            taskbar_op(hwnd, &req)
+        } else {
+            Err("izin launch diperlukan".to_string())
+        }
     } else if op == "drop" || op == "dropPaths" {
         let dropped = dropped_paths(args);
         bridge::call(&req, &dropped)
@@ -793,6 +823,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if PARENT.load(Ordering::Relaxed) == 0 && !PREVIEW.load(Ordering::Relaxed) {
                 save_pos(hwnd);
                 remove_balloon_icon(hwnd);
+                #[cfg(feature = "taskbar")]
+                taskbar::cleanup(hwnd); // lepas AppBar dan kembalikan taskbar Windows asli
             }
             PostQuitMessage(0);
             LRESULT(0)
@@ -854,6 +886,14 @@ fn write_closed_marker() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
+    // Darurat: `featherpaper-widget.exe --restore-taskbar` mengembalikan taskbar Windows yang disembunyikan Dock.
+    if args.get(1).map(|a| a.as_str()) == Some("--restore-taskbar") {
+        #[cfg(feature = "taskbar")]
+        unsafe {
+            taskbar::restore_taskbar();
+        }
+        return Ok(());
+    }
     // Mode pratinjau: `featherpaper-widget.exe --preview <nama> <berkas.png>`. Urutan ini disengaja: versi lama program
     // ini membaca "--preview" sebagai nama widget, tidak menemukannya, lalu keluar tanpa membuka jendela apa pun.
     let preview_mode = args.get(1).map(|s| s.as_str()) == Some("--preview");
@@ -1051,6 +1091,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if glass && !preview {
                 if blur {
                     enable_blur(hwnd);
+                } else {
+                    set_blur(hwnd, false); // bening tanpa blur (tanpa ini jendela kaca jadi hitam pekat)
                 }
                 // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
                 if windows_build() < 22000 {

@@ -54,7 +54,7 @@
 (function () {
   "use strict";
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
-  var DEF = { size: 52, zoom: 1.35, tint: null, margin: 14, moveDesktop: true };
+  var DEF = { size: 52, zoom: 1.35, tint: null, margin: 14, moveDesktop: true, showRunning: true, hideTaskbar: false, reserve: true };
   var tab = "isi", iconUrl = {}, rootAbs = "";
   var cache = { apps: null, desktop: null };
 
@@ -262,6 +262,18 @@
       var sw = el("div", "sw" + (s.cfg.moveDesktop ? " on" : ""));
       sw.onclick = function () { var v = !sw.classList.contains("on"); sw.classList.toggle("on", v); mutate(function (st) { st.cfg.moveDesktop = v; }); };
       row("Pindahkan item Desktop saat ditambahkan", "Supaya desktop bersih; item yang bukan di Desktop hanya dirujuk", sw);
+      function toggle(key, defOn) {
+        var on = s.cfg[key] == null ? defOn : !!s.cfg[key];
+        var t = el("div", "sw" + (on ? " on" : "")); t.setAttribute("role", "switch"); t.tabIndex = 0; t.setAttribute("aria-checked", String(on));
+        function flip() { var v = !t.classList.contains("on"); t.classList.toggle("on", v); t.setAttribute("aria-checked", String(v)); mutate(function (st) { st.cfg[key] = v; }); }
+        t.onclick = flip; t.onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } };
+        return t;
+      }
+      pg.appendChild(el("div", "sect", "Pengganti taskbar"));
+      row("Tampilkan aplikasi yang sedang terbuka", "Titik di bawah ikon = terbuka; klik untuk menampilkan atau meminimalkan", toggle("showRunning", true));
+      row("Ganti taskbar Windows", "Sembunyikan taskbar asli; Dock jadi penggantinya (tombol Menu Start muncul di kiri Dock)", toggle("hideTaskbar", false));
+      row("Sisakan ruang untuk Dock", "Jendela yang di-maximize berhenti di atas Dock (hanya saat taskbar Windows diganti)", toggle("reserve", true));
+      pg.appendChild(el("div", "note", "Taskbar asli otomatis kembali saat Dock ditutup. Kalau taskbar tetap hilang, jalankan featherpaper-widget.exe --restore-taskbar, atau mulai ulang Windows Explorer."));
       pg.appendChild(el("div", "note", "Perubahan ukuran dan tampilan diterapkan ke Dock dalam beberapa detik. Dock bersembunyi sendiri saat ada aplikasi fullscreen."));
     });
   }
