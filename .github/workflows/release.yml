@@ -36,9 +36,8 @@ jobs:
       - name: Build (release)
         run: cargo build --release
 
-      # Widget (WebView2) dibuild terpisah dan opsional: kalau gagal, wallpaper dan UI tetap dirilis.
-      - name: Build widget (opsional)
-        continue-on-error: true
+      # Widget wajib: jangan distribusikan installer tanpa widget yang sudah diaktifkan.
+      - name: Build widget (wajib)
         shell: bash
         run: |
           set +e
@@ -98,7 +97,8 @@ jobs:
             mkdir -p stage/widgets
             cp widgets/* stage/widgets/
           else
-            echo "::warning::featherpaper-widget.exe tidak terbuat, widget dilewati"
+            echo "::error::featherpaper-widget.exe tidak terbuat"
+            exit 1
           fi
           cp mpv-dl/out/mpv.exe stage/
           cp mpv-dl/out/*.dll stage/ 2>/dev/null || true

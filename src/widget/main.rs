@@ -316,7 +316,7 @@ fn covers(win: &RECT, mon: &RECT) -> bool {
 
 unsafe extern "system" fn scan_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut Scan);
-    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+    if hwnd != GetForegroundWindow() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
         return TRUE;
     }
     let mut cloaked: u32 = 0;
@@ -1191,7 +1191,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         // --- WebView2 ---
-        let data_dir = data_root().join("webview-data");
+        let data_dir = data_root().join(if preview { "webview-preview" } else { "webview-data" });
         let _ = std::fs::create_dir_all(&data_dir);
         let data_dir = HSTRING::from(data_dir.to_string_lossy().as_ref());
 
@@ -1358,7 +1358,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| log_error(&format!("panic: {info}"))));
     if let Err(e) = run() {
         log_error(&e.to_string());
+        std::process::exit(1);
     }
 }

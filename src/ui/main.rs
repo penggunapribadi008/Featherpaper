@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, LPARAM, RECT, TRUE};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HWND, LPARAM, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
-use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_ACCESS_RIGHTS, PROCESS_TERMINATE};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -79,6 +79,8 @@ struct Config {
     pause_all: bool,
     free_on_pause: bool,
     autostart: bool,
+    /// None = konfigurasi lama; pulihkan wallpaper yang sudah dipilih.
+    wallpaper_enabled: Option<bool>,
     /// Pause saat laptop memakai baterai.
     pause_battery: bool,
     /// Widget desktop yang diaktifkan.
@@ -122,7 +124,14 @@ fn save_config(cfg: &Config) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(t) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(p, t);
+        // Pembaca supervisor tidak boleh melihat JSON yang baru ditulis sebagian.
+        let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, t).is_ok() {
+            if let Err(e) = std::fs::rename(&tmp, &p) {
+                session_log(&format!("Gagal menyimpan konfigurasi: {e}"));
+                let _ = std::fs::remove_file(tmp);
+            }
+        }
     }
 }
 
@@ -235,7 +244,11 @@ fn sync_closed_widgets(cfg: &mut Config) -> bool {
                     changed = true;
                 }
             }
-            let _ = std::fs::remove_file(&p);
+            // Persist OFF before removing marker so the supervisor cannot resurrect it.
+            if changed { save_config(cfg); }
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if !widget_is_on(&load_config(), stem) { let _ = std::fs::remove_file(&p); }
+            }
         }
     }
     changed
@@ -265,36 +278,48 @@ fn start_preview(name: &str) {
         .spawn();
 }
 
+fn widget_window(name: &str) -> Option<HWND> {
+    let title = HSTRING::from(format!("FeatherpaperWidget-{name}"));
+    unsafe { FindWindowW(w!("FeatherpaperWidget"), &title).ok() }
+}
+
+fn session_log(msg: &str) {
+    use std::io::Write;
+    let dir = widgets_run_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("session.log")) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let _ = writeln!(f, "[{now}] {msg}");
+    }
+}
+
 fn stop_widget(name: String) {
+    // Capture the original process handle BEFORE spawning the worker. Never kill a new
+    // instance by searching for the same title after a delay.
+    let Some(hwnd) = widget_window(&name) else { return };
+    let mut pid = 0u32;
+    let handle = unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 { return; }
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_ACCESS_RIGHTS(0x0010_0000), false, pid).ok();
+        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        h.map(|h| h.0 as usize)
+    };
     std::thread::spawn(move || {
-        let filter = format!("WINDOWTITLE eq FeatherpaperWidget-{name}");
-        let run = |force: bool| {
-            let mut c = Command::new("taskkill");
-            if force {
-                c.arg("/F");
+        if let Some(raw) = handle {
+            unsafe {
+                let h = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
+                if WaitForSingleObject(h, 1500).0 == 258 {
+                    session_log(&format!("Widget {name} tidak merespons; hentikan proses lama {pid}"));
+                    let _ = TerminateProcess(h, 1);
+                    let _ = WaitForSingleObject(h, 1000);
+                }
+                let _ = CloseHandle(h);
             }
-            let _ = c
-                .args(["/FI", filter.as_str()])
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        };
-        run(false);
-        std::thread::sleep(Duration::from_millis(1500));
-        run(true);
-        // Dock bisa menyembunyikan taskbar Windows. Kalau prosesnya terpaksa dimatikan paksa, pulihkan taskbar
-        // (tidak berbuat apa-apa kalau sudah dipulihkan saat Dock ditutup normal).
-        if name == "dock" {
-            let exe = widget_exe();
-            if exe.exists() {
-                let _ = Command::new(exe)
-                    .arg("--restore-taskbar")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
+        }
+        if name == "dock" && !widget_is_on(&load_config(), "dock") && widget_window("dock").is_none() {
+            let _ = Command::new(widget_exe()).arg("--restore-taskbar")
+                .creation_flags(CREATE_NO_WINDOW).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
     });
 }
@@ -437,6 +462,7 @@ fn scan_widgets(instances: &[String]) -> Vec<WidgetInfo> {
                 let idx = path.join("index.html");
                 if idx.exists() {
                     let name = e.file_name().to_string_lossy().to_string();
+                    if out.iter().any(|w| w.name == name) { continue; }
                     let mut info = widget_info(&name, &idx, true);
                     let pv = path.join("preview.png");
                     if pv.exists() {
@@ -446,7 +472,7 @@ fn scan_widgets(instances: &[String]) -> Vec<WidgetInfo> {
                 }
             } else if path.extension().map_or(false, |x| x.eq_ignore_ascii_case("html")) {
                 let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                if !name.is_empty() {
+                if !name.is_empty() && !out.iter().any(|w| w.name == name) {
                     found.push(widget_info(&name, &path, true));
                 }
             }
@@ -610,13 +636,86 @@ fn start_engine(cfg: &Config, n_mon: usize) -> Result<bool, String> {
     if cfg.volume > 0 {
         cmd.arg("--volume").arg(cfg.volume.min(100).to_string());
     }
+    let dir = widgets_run_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let stderr = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("wallpaper.log"))
+        .map(Stdio::from).unwrap_or_else(|_| Stdio::null());
     cmd.creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .map(|_| true)
         .map_err(|e| format!("gagal menjalankan engine: {e}"))
+}
+
+/// Restore saved desktop session on launch, login, and installer upgrade.
+fn restore_session() {
+    // Login, installer and UI launch may overlap. Only one restore session runs at once.
+    let Ok(guard) = (unsafe { CreateMutexW(None, false, w!("Local\\FeatherpaperRestoreSession")) }) else { return; };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { let _ = CloseHandle(guard); }
+        return;
+    }
+    let cfg = load_config();
+    if cfg.wallpaper_enabled != Some(false) && !engine_running() {
+        match start_engine(&cfg, list_monitors().len()) {
+            Ok(true) => session_log("Wallpaper dipulihkan"),
+            Ok(false) => session_log("Tidak ada wallpaper valid yang dipilih"),
+            Err(e) => session_log(&e),
+        }
+    }
+    // Dedicated lightweight process; its mutex prevents duplicate supervisors.
+    match std::env::current_exe().and_then(|exe| Command::new(exe)
+        .arg("--widget-supervisor").creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()) {
+        Ok(_) => {},
+        Err(e) => session_log(&format!("Gagal menjalankan supervisor: {e}")),
+    }
+    unsafe { let _ = CloseHandle(guard); }
+}
+
+/// Only restart widgets that are explicitly enabled, never those closed with X.
+/// A missing window is not proof of a crash; allow startup time and use backoff.
+fn widget_supervisor() {
+    let guard = unsafe { CreateMutexW(None, false, w!("Local\\FeatherpaperWidgetSupervisor")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS || guard.is_err() { return; }
+    session_log("Supervisor widget aktif");
+    let mut attempts: HashMap<String, (Instant, u32)> = HashMap::new();
+    loop {
+        let cfg = load_config();
+        // Independent safety net: do not leave Windows without a taskbar during
+        // retry backoff, including when Dock was closed or killed unexpectedly.
+        let marker = config_path().with_file_name("taskbar-state.txt");
+        if marker.exists() && widget_window("dock").is_none() {
+            let _ = Command::new(widget_exe()).arg("--restore-taskbar").creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+        let mut names: Vec<String> = BUILTIN_WIDGETS.iter().filter(|n| widget_is_on(&cfg, n)).map(|n| n.to_string()).collect();
+        names.extend(cfg.widgets_on.iter().filter(|n| !BUILTIN_WIDGETS.contains(&n.as_str())).cloned());
+        names.sort(); names.dedup();
+        attempts.retain(|n, _| names.contains(n));
+        for name in names {
+            if widgets_run_dir().join(format!("{name}.closed")).exists() { continue; }
+            if widget_window(&name).is_some() {
+                if attempts.get(&name).map_or(false, |(t, _)| t.elapsed() >= Duration::from_secs(30)) { attempts.remove(&name); }
+                continue;
+            }
+            let retry = attempts.get(&name).map_or(true, |(t, count)| t.elapsed() >= Duration::from_secs(if *count < 3 { 15 } else { 120 }));
+            if !retry { continue; }
+            // Re-read immediately before launch, in case the user just switched it off.
+            if !widget_is_on(&load_config(), &name) || widgets_run_dir().join(format!("{name}.closed")).exists() { continue; }
+            let count = attempts.get(&name).map_or(1, |(_, c)| c.saturating_add(1));
+            attempts.insert(name.clone(), (Instant::now(), count));
+            match start_widget(&name) {
+                Ok(()) => session_log(&format!("Mulai/pulihkan widget {name} (percobaan {count})")),
+                Err(e) => session_log(&format!("{name}: {e}")),
+            }
+            // Avoid a burst of WebView2 initializations after login/upgrade.
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
 }
 
 fn set_autostart(on: bool) -> std::io::Result<()> {
@@ -2006,6 +2105,7 @@ impl App {
             .collect();
         self.pending = false;
         self.busy = true;
+        self.cfg.wallpaper_enabled = Some(true);
         self.save();
         let cfg = self.cfg.clone();
         let n = self.n_mon;
@@ -2024,6 +2124,8 @@ impl App {
         if self.busy {
             return;
         }
+        self.cfg.wallpaper_enabled = Some(false);
+        self.save();
         self.busy = true;
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -2734,23 +2836,9 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn rescan_widgets(&mut self) {
-        // Salinan widget bawaan (mis. hasil "Tambah widget" sebelum widget bawaan terpasang) dibersihkan otomatis.
-        let mut cleaned = 0;
+        // Rescan is read-only. Never delete imported widgets or stop them merely
+        // because the user navigated to this page.
         let insts = self.cfg.widget_instances.clone();
-        for w in scan_widgets(&insts) {
-            if w.user && is_builtin_duplicate(&w.name) {
-                if !BUILTIN_WIDGETS.contains(&w.name.as_str()) {
-                    stop_widget(w.name.clone());
-                    set_widget_on(&mut self.cfg, &w.name, false);
-                }
-                delete_user_widget_files(&w);
-                cleaned += 1;
-            }
-        }
-        if cleaned > 0 {
-            self.save();
-            self.say("Salinan widget bawaan yang dobel sudah dibersihkan.".to_string());
-        }
         self.widgets = scan_widgets(&insts);
         self.widgets_scanned = true;
         self.widget_thumbs.clear();
@@ -2853,10 +2941,10 @@ impl App {
 
     /// Hapus salinan (folder datanya di Dokumen\Featherpaper tidak dihapus).
     fn remove_widget_instance(&mut self, name: &str) {
-        stop_widget(name.to_string());
         set_widget_on(&mut self.cfg, name, false);
         self.cfg.widget_instances.retain(|n| n != name);
         self.save();
+        stop_widget(name.to_string());
         self.rescan_widgets();
     }
 
@@ -2865,9 +2953,9 @@ impl App {
         let Some(info) = self.widgets.iter().find(|w| w.name == name && w.user).cloned() else {
             return;
         };
-        stop_widget(name.to_string());
         set_widget_on(&mut self.cfg, name, false);
         self.save();
+        stop_widget(name.to_string());
         delete_user_widget_files(&info);
         self.rescan_widgets();
     }
@@ -3064,6 +3152,7 @@ impl App {
 
         if let Some((name, turn_on)) = toggle {
             if turn_on {
+                let _ = std::fs::remove_file(widgets_run_dir().join(format!("{name}.closed")));
                 match start_widget(&name) {
                     Ok(()) => {
                         set_widget_on(&mut self.cfg, &name, true);
@@ -3072,9 +3161,9 @@ impl App {
                     Err(e) => self.say(e),
                 }
             } else {
-                stop_widget(name.clone());
                 set_widget_on(&mut self.cfg, &name, false);
                 self.save();
+                stop_widget(name.clone());
             }
         }
         if let Some(name) = remove {
@@ -3252,24 +3341,15 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result<()> {
-    // Mode autostart: jalankan engine dengan konfigurasi terakhir lalu keluar (tanpa jendela).
+    if std::env::args().any(|a| a == "--widget-supervisor") {
+        widget_supervisor();
+        return Ok(());
+    }
+    // Mode autostart juga dipakai installer; tidak membuka jendela UI.
     if std::env::args().any(|a| a == "--autostart") {
         let mut cfg = load_config();
-        if sync_closed_widgets(&mut cfg) {
-            save_config(&cfg);
-        }
-        let _ = start_engine(&cfg, list_monitors().len());
-        for n in BUILTIN_WIDGETS {
-            if widget_is_on(&cfg, n) {
-                let _ = start_widget(n);
-            }
-        }
-        for n in cfg.widgets_on.clone() {
-            // Widget bawaan sudah dijalankan oleh loop di atas.
-            if !BUILTIN_WIDGETS.contains(&n.as_str()) {
-                let _ = start_widget(&n);
-            }
-        }
+        if sync_closed_widgets(&mut cfg) { save_config(&cfg); }
+        restore_session();
         return Ok(());
     }
 
@@ -3285,6 +3365,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    let mut cfg = load_config();
+    if sync_closed_widgets(&mut cfg) { save_config(&cfg); }
+    restore_session();
     let (rgba, w, h) = decode_icon();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

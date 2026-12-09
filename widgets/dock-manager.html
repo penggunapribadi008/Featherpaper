@@ -54,7 +54,7 @@
 (function () {
   "use strict";
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
-  var DEF = { size: 42, zoom: 1.12, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto" };
+  var DEF = { size: 36, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
   var tab = "isi", iconUrl = {}, rootAbs = "";
   var cache = { apps: null, desktop: null };
 
@@ -75,7 +75,7 @@
   function readState() {
     return fp.call("read", { path: FILE }).then(function (r) {
       var s = { items: [], cfg: Object.assign({}, DEF) };
-      if (r.text) { try { var j = JSON.parse(r.text); s.items = Array.isArray(j.items) ? j.items : []; s.cfg = Object.assign({}, DEF, j.cfg || {}); } catch (e) {} }
+      if (r.text) { try { var j = JSON.parse(r.text); s.items = Array.isArray(j.items) ? j.items : []; s.cfg = Object.assign({}, DEF, j.cfg || {}); if (!s.cfg.compactV6) { if (s.cfg.size === 42) s.cfg.size = 36; if (s.cfg.zoom === 1.12) s.cfg.zoom = 1.08; s.cfg.compactV6 = true; } } catch (e) {} }
       return s;
     });
   }
@@ -254,8 +254,8 @@
         i.onchange = function () { var n = Number(i.value); mutate(function (st) { st.cfg[key] = n; }); };
         w.appendChild(i); w.appendChild(v); return w;
       }
-      function cur(key) { return key === "tint" ? (s.cfg.tint == null ? fp.defaultTint : s.cfg.tint) : s.cfg[key]; }
-      row("Ukuran ikon", null, rng("size", 36, 64, 2, function (v) { return v + " px"; }));
+      function cur(key) { return key === "tint" ? (s.cfg.tint == null ? (fp.blurOn?32:55) : s.cfg.tint) : s.cfg[key]; }
+      row("Ukuran ikon", null, rng("size", 28, 64, 2, function (v) { return v + " px"; }));
       row("Efek membesar", "1 = tanpa efek", rng("zoom", 1, 1.25, 0.05, function (v) { return v.toFixed(2) + "x"; }));
       row("Jarak dari bawah", "Dari tepi bawah layar / taskbar asli", rng("margin", 0, 60, 2, function (v) { return v + " px"; }));
       row("Kegelapan kaca", null, rng("tint", 10, 90, 1, function (v) { return v + "%"; }));

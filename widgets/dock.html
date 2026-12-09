@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="fp-title" content="Dock">
 <meta name="fp-desc" content="Floating Dock: launcher, aplikasi terbuka, panel jendela, kalender dan kontrol sistem. Mode pengganti taskbar opsional.">
-<meta name="fp-size" content="740x76">
+<meta name="fp-size" content="520x51">
 <meta name="fp-glass" content="1">
 <meta name="fp-perm" content="launch">
 <meta name="fp-topmost" content="1">
@@ -16,7 +16,7 @@
 </head>
 <body>
 <div id="popup" class="dock-popup" hidden role="dialog" aria-label="Panel Dock"><div class="pop-head"><div><div id="popTitle" class="pop-title"></div><div id="popSub" class="pop-sub"></div></div><button id="popClose" class="control" aria-label="Tutup panel">×</button></div><div id="popBody" class="pop-body"></div></div>
-<div id="edge" aria-hidden="true"></div><div class="wrap" id="wrap"><div id="glass" aria-hidden="true"></div><div id="left" class="dock-left"></div><div class="lane" id="row"></div><div id="right" class="dock-right"></div></div><div id="notice" role="status" hidden></div>
+<div id="edge" aria-hidden="true"></div><div class="wrap" id="wrap"><div id="glass" aria-hidden="true"></div><div id="left" class="dock-left"></div><button class="dock-overflow" id="scrollPrev" title="Geser aplikasi ke kiri" aria-label="Geser aplikasi ke kiri" hidden>‹</button><div class="lane" id="row"></div><button class="dock-overflow" id="scrollNext" title="Geser aplikasi ke kanan" aria-label="Geser aplikasi ke kanan" hidden>›</button><div id="right" class="dock-right"></div></div><div id="notice" role="status" hidden></div>
 
 <script src="fp-glass.js"></script>
 <script>
@@ -25,7 +25,7 @@
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
   // showRunning: tampilkan aplikasi yang sedang terbuka. hideTaskbar: sembunyikan taskbar Windows asli (Dock jadi penggantinya).
   // reserve: sisakan ruang di bawah layar supaya jendela yang di-maximize tidak menutupi Dock (hanya dengan hideTaskbar).
-  var DEF = { size: 42, zoom: 1.12, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
+  var DEF = { size: 36, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
   var st = { items: [], cfg: Object.assign({}, DEF) };
   var rootAbs = "", lastMtime = 0, ignoreUntil = 0, iconUrl = {}, drag = null, busy = false;
   var wins = [], grp = { pinned: [], un: [] }, order = {}, orderN = 0, lastStruct = "", taskbarOK = true, pollT = null, lastH = 76, shellSig = "";
@@ -65,6 +65,8 @@
         var j = JSON.parse(r.text);
         st.items = Array.isArray(j.items) ? j.items.filter(function(i){return i && typeof i.p === "string";}) : [];
         st.cfg = Object.assign({}, DEF, j.cfg || {});
+        // One-time mapping of the old default to the approved V6 size.
+        if (!st.cfg.compactV6) { if (st.cfg.size === 42) st.cfg.size = 36; if (st.cfg.zoom === 1.12) st.cfg.zoom = 1.08; st.cfg.compactV6 = true; }
       } catch (e) {}
     });
   }
@@ -86,14 +88,18 @@
   }
 
   /* ---- tampilan ---- */
-  function size() { return clamp(Number(st.cfg.size) || 42, 36, 64); }
+  function size() { return clamp(Number(st.cfg.size) || 36, 28, 64); }
   function gap() { return 5; }
   function layout() {
     var count = st.items.length + grp.un.length;
     var s = size(), margin = clamp(Number(st.cfg.margin)||0,0,60), auto=autoEnabled();
-    var rowWidth = count*(s+5)+(grp.un.length?13:0)+35;
-    var width = Math.min(limits.w-24, Math.max(260,rowWidth+222));
-    var height=s+16;lastH=height;visibleWidth=width;
+    var rowWidth = count ? count*s+Math.max(0,count-1)*5+(grp.un.length && st.items.length?10:0)+4 : 145;
+    var sideWidth = $("left").offsetWidth + $("right").offsetWidth;
+    var naturalWidth = Math.max(210,rowWidth+sideWidth+30);
+    var width = Math.min(limits.w-24, naturalWidth);
+    var overflow = count>0 && width<naturalWidth;
+    $("scrollPrev").hidden = !overflow; $("scrollNext").hidden = !overflow;
+    var height=s+15;lastH=height;visibleWidth=width;
     if(!auto){hiddenDock=false;stripOnly=false;document.body.classList.remove("liquid-hidden");}
     var pw=panel?Math.min(panel.width||430,limits.w-24):0;
     var ph=panel?Math.max(60,Math.min(panel.height||370,limits.h-height-margin-22)):0;
@@ -235,11 +241,12 @@
   function quickPanel(){togglePanel("Kontrol sistem",function(){var b=openPanel("Kontrol sistem","Pengaturan Windows dan Dock",390,410);[["Quick Settings Windows","Wi-Fi, Bluetooth, volume dan brightness","quick"],["Pengaturan suara","Perangkat dan volume","sound"],["Wi-Fi","Pilih jaringan di Windows","wifi"],["Bluetooth","Pilih perangkat di Windows","bluetooth"],["Pengaturan baterai","Daya dan penggunaan baterai","power"]].forEach(function(i){line(b,i[0],i[1],function(){closePanel();action("system",{cmd:i[2]});},"sliders");});line(b,"Pengaturan Dock", "Tema, ukuran dan mode taskbar",settingsPanel,"settings");line(b,"Kembalikan taskbar Windows", "Nonaktifkan mode pengganti",function(){setReplacement(false);},"desktop");});}
   function setReplacement(on){if(!taskbarOK && on){toast("Build tidak mendukung mode pengganti");return;}st.cfg.hideTaskbar=on;if(on){st.cfg.showRunning=true;st.cfg.reserve=true;}save();shellSig="";closePanel();render();}
   function settingsPanel(){var b=openPanel("Pengaturan Dock","Floating Dock",410,410);line(b,st.cfg.hideTaskbar?"Kembalikan taskbar Windows":"Jadikan taskbar utama",st.cfg.hideTaskbar?"Mode pengganti aktif di konfigurasi":"Sembunyikan taskbar asli (monitor utama)",function(){setReplacement(!st.cfg.hideTaskbar);},"desktop");line(b,"Liquid Glass Auto-Hide: "+(st.cfg.autoHide!==false?"On":"Off"),"Aktif dalam mode pengganti taskbar",function(){st.cfg.autoHide=st.cfg.autoHide===false;save();shellSig="";closePanel();render();scheduleHide();},"settings");line(b,"Tema: "+st.cfg.theme,"Klik untuk mengganti tema",function(){st.cfg.theme=({auto:"dark",dark:"light",light:"auto"})[st.cfg.theme]||"auto";save();render();settingsPanel();},"settings");line(b,"Kelola aplikasi dan ukuran","Buka Dock Manager",function(){closePanel();openManager();},"settings");line(b,"Tutup Dock","Taskbar Windows akan dipulihkan",function(){if(!previewing)fp.post("close");},"desktop");}
+  function countItems(){return st.items.length+grp.un.length;}
   function render() {
     var row = $("row"), s = size(), g = gap();
     document.documentElement.style.setProperty("--s", s + "px");
     document.documentElement.style.setProperty("--g", g + "px");
-    fp.setTint(st.cfg.tint == null ? fp.defaultTint : st.cfg.tint);
+    fp.setTint(st.cfg.tint == null ? (fp.blurOn?32:55) : st.cfg.tint);
     grp = groups();
     lastStruct = grp.un.map(function (x) { return x.key; }).join("|");
     document.documentElement.dataset.theme=st.cfg.theme||"auto";
@@ -275,7 +282,7 @@
       row.appendChild(d);
     });
     if (grp.un.length) {
-      row.appendChild(el("div", "sep"));
+      if(st.items.length) row.appendChild(el("div", "sep"));
       grp.un.forEach(function (gp) {
         var name = baseName(gp.exe) || gp.wins[0].t;
         var d = el("div", "it un"); d.title = name; d.dataset.key = gp.key;
@@ -290,7 +297,7 @@
         row.appendChild(d);
       });
     }
-    var add = control("plus","Kelola Dock",settingsPanel); add.classList.add("add"); row.appendChild(add);
+    if(!countItems()) { var add = control("plus","Kelola Dock",settingsPanel); add.classList.add("add"); row.appendChild(add); }
     row.scrollLeft=scrollX;paintRun();
     layout().then(function(ok){if(ok!==false)applyShell();});
   }
@@ -376,6 +383,8 @@
   $("popup").addEventListener("pointerleave",function(){pointerInside=false;scheduleHide();});
   document.addEventListener("click",function(e){if(panel&&!e.target.closest("#wrap,#popup"))closePanel();});
   document.addEventListener("keydown",function(e){if(e.key==="Escape")scheduleHide();});
+  $("scrollPrev").onclick=function(){ $("row").scrollBy({left:-(size()+gap())*3,behavior:"smooth"}); };
+  $("scrollNext").onclick=function(){ $("row").scrollBy({left:(size()+gap())*3,behavior:"smooth"}); };
   $("row").addEventListener("wheel",function(e){if(this.scrollWidth>this.clientWidth){e.preventDefault();this.scrollLeft+=e.deltaY||e.deltaX;}},{passive:false});
   dockEl.addEventListener("mousemove", function (e) {
     if (drag || REDUCED || panel) return;

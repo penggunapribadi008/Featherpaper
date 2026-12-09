@@ -25,3 +25,26 @@ body.liquid-hidden #glass{inset:calc(var(--dock-height) + var(--dock-offset) - 3
 body.liquid-hidden #wrap>.dock-left,body.liquid-hidden #wrap>.lane,body.liquid-hidden #wrap>.dock-right{transform:translateY(calc(var(--dock-height) + var(--dock-offset) + 7px));pointer-events:none}
 body.liquid-hidden #wrap{pointer-events:none}
 .dock-popup{z-index:5}.pop-body,.results{overflow:auto;scrollbar-width:none}.cal-grid{gap:2px}.weekday,.day{height:28px}
+
+/* V6 reference alignment: 36px app slot / 30px icon / 51px glass. */
+:root{--s:36px;--glass:rgba(24,30,44,var(--a,.32))}
+:root[data-theme=light]{--glass:rgba(244,248,255,var(--a,.32))}
+@media(prefers-color-scheme:light){:root[data-theme=auto]{--glass:rgba(244,248,255,var(--a,.32))}}
+#wrap{padding:5px 9px;gap:6px;height:51px}
+#glass{border-color:rgba(220,232,255,.16);background:linear-gradient(180deg,rgba(180,200,230,.09),transparent 75%),var(--glass);box-shadow:inset 0 1px 1px rgba(255,255,255,.12)}
+#wrap .dock-left,#wrap .dock-right{gap:2px;padding:0 4px;border-color:rgba(210,222,248,.11)}
+#wrap .dock-left{padding-left:0}#wrap .dock-right{padding-right:0}
+.dock-left .control{width:24px;height:34px}.dock-left .control svg{width:17px;height:17px}
+.dock-right .control{width:19px;height:31px}.dock-right .control svg{width:13px;height:13px}
+.dock-right .quick-group{gap:3px;width:auto;padding:0 3px}
+.dock-right .clock{min-width:36px;padding:2px 3px}.clock strong{font-size:10px}.clock small{font-size:8px}
+.lane{height:100%;padding:1px 2px 2px;gap:5px;justify-content:safe center;scrollbar-width:none;align-items:center}
+.it{width:var(--s);height:var(--s);padding:3px;border-radius:8px;flex:0 0 var(--s)}
+.it .dot{bottom:0;height:2px;width:6px}.it.act .dot{width:10px}
+.sep{height:23px;background:rgba(210,222,248,.11);margin:0 2px}
+.dock-popup{border-radius:18px;padding:14px;background:color-mix(in srgb,var(--surface) 92%,transparent);border-color:rgba(220,232,255,.18)}
+.pop-body,.results{scrollbar-width:none!important}
+
+.dock-overflow{flex:none;width:13px;height:32px;padding:0;border:0;background:none;color:var(--sub);font-size:19px;border-radius:5px;cursor:pointer;transition:transform 900ms cubic-bezier(.42,0,.58,1)}
+.dock-overflow:hover{background:var(--hover)}
+body.liquid-hidden .dock-overflow{transform:translateY(calc(var(--dock-height) + var(--dock-offset) + 7px));pointer-events:none}

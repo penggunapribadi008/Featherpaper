@@ -44,21 +44,29 @@ Name: "{autodesktop}\Featherpaper"; Filename: "{app}\featherpaper-ui.exe"; Tasks
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Featherpaper"; ValueData: """{app}\featherpaper-ui.exe"" --autostart"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\featherpaper-ui.exe"; Description: "Buka Featherpaper"; Flags: nowait postinstall skipifsilent
+; Restore saved state even if the user does not open the management window.
+Filename: "{app}\featherpaper-ui.exe"; Parameters: "--autostart"; Flags: runasoriginaluser runhidden waituntilterminated
+Filename: "{app}\featherpaper-ui.exe"; Description: "Buka Featherpaper"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 ; Hentikan engine (mpv ikut berhenti lewat Job Object) sebelum file dihapus.
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM featherpaper.exe"; Flags: runhidden; RunOnceId: "StopEngine"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM featherpaper-ui.exe"; Flags: runhidden; RunOnceId: "StopUi"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM featherpaper.exe"; Flags: runhidden; RunOnceId: "StopEngine"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM featherpaper-widget.exe"; Flags: runhidden; RunOnceId: "StopWidget"
+Filename: "{app}\featherpaper-widget.exe"; Parameters: "--restore-taskbar"; Flags: runhidden skipifdoesntexist; RunOnceId: "RestoreTaskbar"
 
 [Code]
-// Sebelum instal/upgrade: hentikan engine yang masih jalan supaya file bisa ditimpa.
-function InitializeSetup(): Boolean;
+// Stop the old session only after the user actually starts installation.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
+  // Stop supervisor/UI first so widgets are not restarted during copying.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM featherpaper-ui.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM featherpaper.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM featherpaper-widget.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Result := True;
+  // Old Dock may have been forcibly closed; restore Windows taskbar before copying files.
+  if FileExists(ExpandConstant('{app}\featherpaper-widget.exe')) then
+    Exec(ExpandConstant('{app}\featherpaper-widget.exe'), '--restore-taskbar', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
 end;
