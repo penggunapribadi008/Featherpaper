@@ -521,6 +521,29 @@ unsafe fn reserve(hwnd: HWND, on: bool, height_px: i32) {
 pub unsafe fn refresh_reserve(hwnd: HWND) {
     let h=RESERVED_HEIGHT.load(Ordering::Relaxed); if h>0 { reserve(hwnd,true,h); }
 }
+
+unsafe fn overflow_visible() -> bool {
+    FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
+        .is_ok_and(|window| IsWindowVisible(window).as_bool())
+}
+
+pub(crate) unsafe fn hide_reopened_taskbar(window: HWND) {
+    if !HIDDEN_BY_US.load(Ordering::Relaxed) || !IsWindowVisible(window).as_bool()
+        || !matches!(class_of(window).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    {
+        return;
+    }
+    let property = w!("FeatherpaperOpeningTray");
+    let requested = GetPropW(window, property).0 as u64;
+    if requested == 1 && overflow_visible() { return; }
+    if requested > 1 {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        if (requested..requested.saturating_add(10)).contains(&now) { return; }
+    }
+    if requested != 0 { let _ = RemovePropW(window, property); }
+    let _ = ShowWindow(window, SW_HIDE);
+}
+
 /// Reapply after Explorer recreation; do not continually fight a visible native Start/quick panel.
 pub unsafe fn tick(hwnd: HWND) {
     if !crate::dock_is_primary() {
@@ -536,21 +559,7 @@ pub unsafe fn tick(hwnd: HWND) {
         cleanup(hwnd);crate::DOCK_FULL.store(false,Ordering::Relaxed);
         crate::post_widget_event("dock-shell-changed");return;
     }
-    let trays=tray_windows();
-    if FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
-        .is_ok_and(|window| IsWindowVisible(window).as_bool())
-    {
-        return;
-    }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    if trays.iter().any(|window| {
-        let requested = GetPropW(*window, w!("FeatherpaperOpeningTray")).0 as u64;
-        requested > 0 && (requested..requested.saturating_add(10)).contains(&now)
-    }) { return; }
-    // Explorer can recreate a secondary taskbar or show it after a settings change.
-    if trays.iter().any(|w|IsWindowVisible(*w).as_bool()) {
-        if hide_taskbar().is_ok() {refresh_reserve(hwnd);}
-    }
+    for window in tray_windows() { hide_reopened_taskbar(window); }
 }
 
 // Fixed executable names and argv (no shell interpolation of network names).
@@ -566,6 +575,22 @@ fn powershell(script: &str) -> Result<String,String> {
 fn system_spawn(exe: &str,args: &[&str]) -> Result<Value,String> {
     std::process::Command::new(exe).args(args).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
     Ok(json!({}))
+}
+
+#[windows::core::interface("37c994e7-432b-4834-a2f7-dce1f13b834b")]
+unsafe trait ITouchKeyboard: windows::core::IUnknown {
+    fn toggle(&self, desktop: HWND) -> windows::core::HRESULT;
+}
+
+fn show_touch_keyboard() -> Result<Value, String> {
+    use windows::Win32::System::Com::CLSCTX_LOCAL_SERVER;
+    const TIP: GUID = GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376);
+    let opened = unsafe {
+        CoCreateInstance::<_, ITouchKeyboard>(&TIP, None, CLSCTX_LOCAL_SERVER)
+            .is_ok_and(|keyboard| keyboard.toggle(GetDesktopWindow()).is_ok())
+    };
+    if opened { return Ok(json!({})); }
+    system_spawn("osk.exe", &[])
 }
 
 fn modern_tray() -> bool {
@@ -605,10 +630,6 @@ unsafe fn invoke_tray_chevron(taskbar: HWND) -> windows::core::Result<bool> {
 
 fn open_native_tray() -> Result<Value, String> {
     unsafe {
-        let overflow_visible = || {
-            FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
-                .is_ok_and(|window| IsWindowVisible(window).as_bool())
-        };
         if overflow_visible() { return Ok(json!({"opened":true})); }
         let taskbar = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
             .map_err(|_| "Taskbar Explorer tidak ditemukan".to_string())?;
@@ -629,8 +650,12 @@ fn open_native_tray() -> Result<Value, String> {
         }
         let opened = overflow_visible();
         if was_hidden {
-            if !opened { let _ = ShowWindow(taskbar, SW_HIDE); }
-            let _ = RemovePropW(taskbar, w!("FeatherpaperOpeningTray"));
+            if opened {
+                let _ = SetPropW(taskbar, w!("FeatherpaperOpeningTray"), HANDLE(1 as *mut _));
+            } else {
+                let _ = ShowWindow(taskbar, SW_HIDE);
+                let _ = RemovePropW(taskbar, w!("FeatherpaperOpeningTray"));
+            }
         }
         invoked.map_err(|e| e.to_string())?;
         if !opened { return Err("Panel tray tidak terbuka. Aktifkan ikon panah tray di pengaturan Windows.".into()); }
@@ -684,6 +709,24 @@ pub fn system_action(req: &Value) -> Result<Value,String> {
         "tray_prepare" => return if modern_tray() { Ok(json!({"native":true})) } else { list_legacy_tray() },
         "tray_list" => return if modern_tray() { open_native_tray() } else { list_legacy_tray() },
         "tray_click" => return click_legacy_tray(req),
+        "account" => return Ok(json!({"name":std::env::var("USERNAME").unwrap_or_else(|_| "Akun Windows".into())})),
+        "battery_status" => {
+            use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+            let mut status = SYSTEM_POWER_STATUS::default();
+            unsafe { GetSystemPowerStatus(&mut status).map_err(|e| e.to_string())?; }
+            let percent = (status.BatteryFlag & 128 == 0 && status.BatteryLifePercent <= 100)
+                .then_some(status.BatteryLifePercent);
+            return Ok(json!({"percent":percent,"plugged":status.ACLineStatus==1}));
+        }
+        "taskmanager" => return system_spawn("taskmgr.exe", &[]),
+        "devicemanager" => return system_spawn("mmc.exe", &["devmgmt.msc"]),
+        "diskmanagement" => return system_spawn("mmc.exe", &["diskmgmt.msc"]),
+        "explorer" => return system_spawn("explorer.exe", &[]),
+        "terminal" => return system_spawn("wt.exe", &[]).or_else(|_| {
+            std::process::Command::new("powershell.exe").spawn()
+                .map(|_| json!({})).map_err(|e| e.to_string())
+        }),
+        "touchkeyboard" => return show_touch_keyboard(),
         "lock" => return system_spawn("rundll32.exe", &["user32.dll,LockWorkStation"]),
         "signout" => return system_spawn("shutdown.exe", &["/l"]),
         "restart" => return system_spawn("shutdown.exe", &["/r","/t","0"]),
@@ -746,7 +789,14 @@ pub fn system_action(req: &Value) -> Result<Value,String> {
         keybd_event(key,0,KEYEVENTF_KEYUP,0);
         keybd_event(0x5b,0,KEYEVENTF_KEYUP,0); }
     } else {
-        let uri=match cmd {"sound"=>"ms-settings:sound", "network"=>"ms-settings:network", "wifi"=>"ms-settings:network-wifi", "bluetooth"=>"ms-settings:bluetooth", "power"=>"ms-settings:powersleep", _=>return Err("aksi sistem tidak dikenal".into())};
+        let uri=match cmd {
+            "settings"=>"ms-settings:", "account_settings"=>"ms-settings:yourinfo",
+            "sound"=>"ms-settings:sound", "network"=>"ms-settings:network", "wifi"=>"ms-settings:network-wifi",
+            "bluetooth"=>"ms-settings:bluetooth", "power"=>"ms-settings:powersleep",
+            "airplane"=>"ms-settings:network-airplanemode", "energy"=>"ms-settings:batterysaver",
+            "nightlight"=>"ms-settings:nightlight", "accessibility"=>"ms-settings:easeofaccess",
+            _=>return Err("aksi sistem tidak dikenal".into())
+        };
         std::process::Command::new("explorer.exe").arg(uri).spawn().map_err(|e|e.to_string())?;
     }
     Ok(json!({}))

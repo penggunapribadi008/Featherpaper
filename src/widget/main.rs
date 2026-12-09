@@ -74,10 +74,15 @@ const TIMER_TRAY: usize = 5;
 const TIMER_PREVIEW: usize = 6;
 const TIMER_DOCK_OUTSIDE: usize = 7;
 const TIMER_WIDGET_CLOSE: usize = 8;
+const TIMER_DOCK_PRESENCE: usize = 9;
 static WIDGET_CLOSING: AtomicBool = AtomicBool::new(false);
 static DOCK_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static DOCK_CHILDREN: Mutex<Vec<(usize, std::process::Child)>> = Mutex::new(Vec::new());
 static DOCK_MON_RECT: Mutex<Option<(i32,i32,i32,i32)>> = Mutex::new(None);
+static DOCK_GAP: Mutex<Option<RECT>> = Mutex::new(None);
+static DOCK_IN_GAP: AtomicBool = AtomicBool::new(false);
+static DOCK_MANAGER_OPEN: AtomicBool = AtomicBool::new(false);
+static DOCK_BLUR: AtomicBool = AtomicBool::new(false);
 
 /// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
 const TOLERANCE: i32 = 2;
@@ -398,6 +403,10 @@ unsafe extern "system" fn on_event(
     _time: u32,
 ) {
     if id_object == OBJID_WINDOW.0 && id_child == 0 && !hwnd.is_invalid() {
+        #[cfg(feature = "taskbar")]
+        if _event == EVENT_OBJECT_SHOW && dock_is_primary() {
+            taskbar::hide_reopened_taskbar(hwnd);
+        }
         let m = MAIN_HWND.load(Ordering::Relaxed);
         if m != 0 {
             let _ = SetTimer(HWND(m as *mut core::ffi::c_void), TIMER_COVER, 150, None);
@@ -714,7 +723,29 @@ unsafe fn dock_limits(hwnd: HWND) -> Result<serde_json::Value, String> {
     if !GetMonitorInfoW(mon, &mut mi).as_bool() { return Err("monitor tidak ditemukan".into()); }
     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
     Ok(serde_json::json!({"w": ((mi.rcMonitor.right-mi.rcMonitor.left) as f32/scale) as i32,
-        "h": ((mi.rcMonitor.bottom-mi.rcMonitor.top) as f32/scale) as i32}))
+        "h": ((mi.rcMonitor.bottom-mi.rcMonitor.top) as f32/scale) as i32, "managerOpen": dock_manager_visible()}))
+}
+
+unsafe fn dock_manager_visible() -> bool {
+    FindWindowW(w!("FeatherpaperWidget"), w!("FeatherpaperWidget-dock-manager"))
+        .is_ok_and(|window| IsWindowVisible(window).as_bool())
+}
+
+unsafe fn dock_presence(hwnd: HWND) {
+    let manager = dock_manager_visible();
+    if DOCK_MANAGER_OPEN.swap(manager, Ordering::Relaxed) != manager {
+        post_widget_event(if manager { "dock-manager-open" } else { "dock-manager-closed" });
+    }
+    let mut cursor = POINT::default();
+    let mut window = RECT::default();
+    let gap = GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut window).is_ok()
+        && DOCK_GAP.lock().ok().and_then(|gap| *gap).is_some_and(|gap| {
+            (gap.left..gap.right).contains(&(cursor.x - window.left))
+                && (gap.top..gap.bottom).contains(&(cursor.y - window.top))
+        });
+    if DOCK_IN_GAP.swap(gap, Ordering::Relaxed) != gap {
+        post_widget_event(if gap { "dock-gap-enter" } else { "dock-gap-leave" });
+    }
 }
 
 unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -730,15 +761,24 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let left = (rc.right-px(bw))/2;
     let liquid = req.get("liquid").and_then(|v|v.as_bool()).unwrap_or(false);
     let strip = liquid && req.get("strip").and_then(|v|v.as_bool()).unwrap_or(false);
+    let blur = BLUR_ALLOWED.load(Ordering::Relaxed) && req["blur"].as_bool().unwrap_or(false) && !strip;
+    let moving = req["moving"].as_bool().unwrap_or(false);
     let offset = n("barOffset",60);
     let bar_bottom = rc.bottom-px(offset);
-    // Include the animation envelope when visible; only a 6px reveal strip receives input when hidden.
+    if let Ok(mut gap) = DOCK_GAP.lock() {
+        *gap = (liquid && !strip && offset > 0).then_some(RECT {
+            left, right: left + px(bw), top: bar_bottom, bottom: rc.bottom,
+        });
+    }
+    // Accent blur follows the shape of the region. Only keep the larger envelope while animating.
     let bar = if strip {
         CreateRectRgn((left-px(bw*17/100)).max(0),rc.bottom-px(8),(left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
-    } else if liquid {
+    } else if liquid && moving {
         CreateRectRgn((left-px(bw*17/100)).max(0),bar_bottom-px(bh), (left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
+    } else if blur {
+        let diameter = px((bh as f32 * 0.88).round() as i32);
+        CreateRoundRectRgn(left.max(0),bar_bottom-px(bh),(left+px(bw)).min(rc.right)+1,bar_bottom+1,diameter,diameter)
     } else {
-        // Leave the smooth capsule outline to WebView alpha instead of a hard GDI ellipse.
         CreateRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right),bar_bottom)
     };
     if bar.is_invalid() { return Err("region dock gagal".into()); }
@@ -747,10 +787,17 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
         let x = ((rc.right-px(pw))/2+px(shift)).clamp(0,(rc.right-px(pw)).max(0));
         let pop_bottom=bar_bottom-px(bh+10);
         let pop_top=(pop_bottom-px(ph)).max(0);
-        let pop = CreateRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1);
+        let pop = if blur {
+            let diameter = px(2 * n("popRadius",30));
+            CreateRoundRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1,diameter,diameter)
+        } else {
+            CreateRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1)
+        };
         if !pop.is_invalid() { let _ = CombineRgn(bar,bar,pop,RGN_OR); let _ = DeleteObject(pop); }
     }
+    if !blur && DOCK_BLUR.swap(false, Ordering::Relaxed) { set_blur(hwnd, false); }
     if SetWindowRgn(hwnd,bar,true) == 0 { let _ = DeleteObject(bar); return Err("region dock gagal diterapkan".into()); }
+    if blur && !DOCK_BLUR.swap(true, Ordering::Relaxed) { set_blur(hwnd, true); }
     let open=pw>0 && ph>0;
     if DOCK_PANEL_OPEN.swap(open,Ordering::Relaxed)!=open {
         if open {let _=SetTimer(hwnd,TIMER_DOCK_OUTSIDE,65,None);} else {let _=KillTimer(hwnd,TIMER_DOCK_OUTSIDE);}
@@ -1046,6 +1093,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = KillTimer(hwnd, TIMER_WIDGET_CLOSE);
                     let _ = DestroyWindow(hwnd);
                 }
+                TIMER_DOCK_PRESENCE => { dock_presence(hwnd); }
                 TIMER_PREVIEW => {
                     if !preview_alive() {
                         let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -1219,7 +1267,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let liquid_surface = base_name == "dock" || meta_content(&html_text, "fp-surface").as_deref() == Some("liquid");
-    let blur = glass && !liquid_surface && blur_enabled();
+    let blur = glass && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1362,14 +1410,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             if glass && !preview {
-                if blur {
+                if blur && !matches!(base_name.as_str(), "dock" | "rak-mini") {
                     enable_blur(hwnd);
                 } else {
                     set_blur(hwnd, false); // bening tanpa blur (tanpa ini jendela kaca jadi hitam pekat)
                 }
                 // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
-                if base_name != "dock" && !liquid_surface && windows_build() < 22000 {
-                    ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
+                if base_name != "dock" && (liquid_surface || windows_build() < 22000) {
+                    let radius = if liquid_surface { 22.0 } else { 20.0 };
+                    ROUND_R.store((radius * scale) as i32, Ordering::Relaxed);
                     apply_round_region(hwnd);
                 }
             }
@@ -1540,6 +1589,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             let _ = SetTimer(hwnd, TIMER_TICK, 1000, None);
+            if is_dock() { let _ = SetTimer(hwnd, TIMER_DOCK_PRESENCE, 100, None); }
             let _ = SetTimer(hwnd, TIMER_COVER, 400, None);
         }
 

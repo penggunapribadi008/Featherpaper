@@ -24,7 +24,7 @@
   }
   var fp = window.fp = {
     blurOn: blurOn,
-    defaultTint: liquid ? 62 : blurOn ? 45 : 72,
+    defaultTint: liquid ? (blurOn ? 48 : 62) : blurOn ? 45 : 72,
     preview: preview,
     inst: (/^[A-Za-z0-9_-]*$/.test(q.get("inst") || "") ? (q.get("inst") || "") : ""),
     post: function (m) { if (preview) return; try { window.chrome.webview.postMessage(m); } catch (e) {} },

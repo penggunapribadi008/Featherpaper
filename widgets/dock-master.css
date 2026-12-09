@@ -98,8 +98,23 @@ body.dropping #glass { box-shadow: inset 0 0 0 1px var(--accent); }
   border-radius: 7px; background: none; color: inherit; cursor: pointer; font: inherit;
 }
 .window-close:hover { background: var(--danger); color: white; }
-.start-footer { align-items: center; }
-.start-footer .pop-row:last-child { flex: none; width: auto; }
+.start-toolbar, .start-footer, .quick-footer { display:flex; align-items:center; gap:8px; }
+.start-toolbar .section-label { margin-right:auto; }
+.start-toolbar .start-all:first-of-type { margin-left:auto; }
+.start-all, .start-account {
+  border:1px solid transparent; border-radius:9px; padding:6px 9px;
+  color:var(--ink); background:transparent; font:inherit; cursor:pointer;
+}
+.start-all { padding:4px 9px; background:var(--hover); font-size:11.5px; white-space:nowrap; }
+.start-all:hover, .start-account:hover { border-color:var(--stroke); }
+.start-footer { justify-content:space-between; padding:6px 0 0; }
+.start-account { display:flex; align-items:center; gap:8px; min-width:0; }
+.start-account span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.start-avatar {
+  width:26px; height:26px; flex:none; display:grid; place-items:center;
+  border-radius:50%; background:var(--accent-soft); color:var(--ink); font-weight:650;
+}
+.start-footer .control { flex:none; }
 .start-power {
   position: absolute;
   z-index: 2;
@@ -119,3 +134,16 @@ body.dropping #glass { box-shadow: inset 0 0 0 1px var(--accent); }
 .results > .muted-msg { grid-column: 1 / -1; }
 .dock-popup:is([data-kind="Mulai"],[data-kind="Cari"]) .app-tile:hover { background: transparent; }
 .dock-popup:is([data-kind="Mulai"],[data-kind="Cari"]) .app-tile:hover .launcher-icon { filter: brightness(1.14); }
+.quick-system-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.quick-system-grid .quick-tile {
+  flex-direction:column; justify-content:center; align-items:center; gap:5px;
+  height:64px; min-height:0; padding:6px 2px; text-align:center; font-size:11.5px;
+}
+.quick-sliders .muted-msg { padding:0 4px; }
+.quick-sliders .quick-range { min-height:37px; margin:5px 0; }
+.quick-sliders .quick-range .control { flex:none; width:27px; height:24px; }
+.quick-footer { justify-content:space-between; margin-top:auto; border-top:1px solid var(--stroke); padding-top:4px; }
+.quick-battery { display:flex; align-items:center; gap:7px; padding:0 5px; }
+.quick-battery svg { width:17px; height:17px; }
+.calendar-card { padding:7px; border:1px solid var(--stroke); background:rgba(var(--bg-card-rgb),var(--card-alpha)); border-radius:13px; }
+.calendar-card .cal-nav { margin:3px 0 4px; }

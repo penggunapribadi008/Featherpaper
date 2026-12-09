@@ -43,13 +43,12 @@
     bag: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>',
     music: GLYPH.audio
   };
-  var MCOLORS = ["#6f86d6", "#e0768b", "#59b894", "#e0a850", "#8f7bd6", "#4aa8c9"];
 
   var cfg = {
     board: "", size: "m", cols: 4, names: true, view: "grid", sort: "manual", dirsFirst: true,
     win: MODE === "mini" ? "s" : "m", tint: null, noticed: false, label: "", locked: false,
     autoClose: true, closeAfterOpen: true, tile: "m", tileNames: true,
-    mini: { kind: "builtin", glyph: "shelf", color: MCOLORS[0], file: "", v: 0, glass: true }
+    mini: { kind: "builtin", glyph: "shelf", file: "", v: 0 }
   };
   var boards = [], items = [], order = [], busy = false, collapsed = MODE === "mini", draft = null, rootAbs = "", drag = null;
 
@@ -183,10 +182,7 @@
     if (m.kind === "custom" && m.file && rootAbs) {
       return '<img src="' + esc(fileUrl(rootAbs + "\\" + DATA + "\\" + m.file) + "?v=" + (m.v || 0)) + '" alt="" draggable="false">';
     }
-    var color = /^#[\da-f]{6}$/i.test(m.color) ? m.color : MCOLORS[0];
-    var glass = m.glass !== false;
-    return '<div class="gl' + (glass ? ' liquid' : '') + '" style="--tile-color:' + color +
-      '"><svg viewBox="0 0 24 24">' + (MGLYPH[m.glyph] || MGLYPH.shelf) + "</svg></div>";
+    return '<div class="gl"><svg viewBox="0 0 24 24">' + (MGLYPH[m.glyph] || MGLYPH.shelf) + "</svg></div>";
   }
   // Pasang gambar tile; kalau gambar unggahan gagal dimuat, kembali ke gambar bawaan.
   function mountTileImage(box, m) {
@@ -199,6 +195,8 @@
     var s = tileSize();
     var img = cfg.tileNames ? Math.round(s * 0.6) : Math.round(s * 0.74);
     $("tile").style.setProperty("--timg", img + "px");
+    $("wrap").classList.toggle("mini-glass",cfg.mini.kind !== "custom");
+    if (collapsed && fp.hasHost && !fp.preview) fp.call("blur",{on:cfg.mini.kind !== "custom"}).catch(function(){});
     mountTileImage($("timg"), cfg.mini);
     $("tname").style.display = cfg.tileNames ? "" : "none";
     $("tname").textContent = label();
@@ -352,7 +350,7 @@
         $("panel").classList.remove("show");
       }
       var frame = open ? fp.call("resize", {w:size[0],h:size[1],place:"expand"}) : resizeTile();
-      return Promise.all([frame,fp.call("blur",{on:open})]).catch(function(){});
+      return Promise.all([frame,fp.call("blur",{on:open || cfg.mini.kind !== "custom"})]).catch(function(){});
     }).then(function() {
       wrap.classList.toggle("collapsed", !open);
       if (open) loadItems();
@@ -559,17 +557,6 @@
         gl.appendChild(g);
       });
       b.appendChild(gl);
-      var sw = el("div", "swatches");
-      MCOLORS.forEach(function (c) {
-        var s = el("button", draft.mini.color === c ? "on" : ""); s.style.background = c;
-        s.onclick = function () { draft.mini = Object.assign({}, draft.mini, { kind: draft.mini.kind === "custom" ? "builtin" : draft.mini.kind, color: c }); buildPanel(); };
-        sw.appendChild(s);
-      });
-      b.appendChild(row("Efek kaca ikon", "Warna pilihan jadi semburat pada kaca", toggle(
-        function(){return draft.mini.glass !== false;},
-        function(value){draft.mini.glass=value;buildPanel();}
-      )));
-      b.appendChild(row("Warna ikon", null, sw));
       b.appendChild(pbtn("Unggah gambar sendiri...", function () {
         uploadTileImage(function (file) { draft.mini = Object.assign({}, draft.mini, { kind: "custom", file: file, v: Date.now() }); buildPanel(); });
       }));
@@ -658,7 +645,6 @@
   } else {
     readMotion().then(function(){
       if (MODE === "mini") {
-        fp.call("blur",{on:false}).catch(function(){});
         resizeTile().then(function(){renderTile();animate($("wrap"),true,260);});
       } else {
         applyWin();
