@@ -51,6 +51,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, GetAsyncKeySta
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod bridge;
+mod backdrop;
 #[cfg(feature = "dock")]
 mod icons;
 #[cfg(feature = "taskbar")]
@@ -82,7 +83,7 @@ static DOCK_MON_RECT: Mutex<Option<(i32,i32,i32,i32)>> = Mutex::new(None);
 static DOCK_GAP: Mutex<Option<RECT>> = Mutex::new(None);
 static DOCK_IN_GAP: AtomicBool = AtomicBool::new(false);
 static DOCK_MANAGER_OPEN: AtomicBool = AtomicBool::new(false);
-static DOCK_BLUR: AtomicBool = AtomicBool::new(false);
+static WIDGET_BLUR: AtomicBool = AtomicBool::new(false);
 
 /// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
 const TOLERANCE: i32 = 2;
@@ -95,6 +96,7 @@ const IGNORED_CLASSES: &[&str] = &[
     "FeatherpaperWall",
     "FeatherpaperTray",
     "FeatherpaperWidget",
+    "FeatherpaperBackdrop",
     "CEF-OSC-WIDGET",
 ];
 
@@ -261,17 +263,13 @@ fn windows_build() -> u32 {
 }
 
 /// Blur di belakang jendela. 3 = ACCENT_ENABLE_BLURBEHIND, 19 = WCA_ACCENTPOLICY. Warna tint dibuat oleh halaman (CSS).
-unsafe fn enable_blur(hwnd: HWND) {
-    set_blur(hwnd, true);
-}
-
 /// Nyalakan blur kaca (3 = ACCENT_ENABLE_BLURBEHIND) atau buat jendela BENING tanpa blur.
 /// Dipakai Rak mini: tanpa efek kaca saat mengecil menjadi tile, kaca kembali saat membuka.
 /// Penting: JANGAN memakai state 0 (ACCENT_DISABLED). Latar WebView2 bening hanya terlihat bening selama jendela
 /// memakai komposisi alfa lewat accent; dengan state 0 DWM menggambar jendela buram, jadi muncul kotak HITAM
 /// membulat di sekitar tile (bug v1.1.1). State 2 (ACCENT_ENABLE_TRANSPARENTGRADIENT) dengan warna alfa ~0 dan
 /// flags 2 (pakai warna gradasi) tetap memakai komposisi alfa tetapi tanpa blur dan tanpa tint.
-unsafe fn set_blur(hwnd: HWND, on: bool) {
+unsafe fn apply_accent(hwnd: HWND, on: bool) {
     let mut accent = if on {
         AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }
     } else {
@@ -287,6 +285,17 @@ unsafe fn set_blur(hwnd: HWND, on: bool) {
         let f: SetCompositionAttrFn = std::mem::transmute(addr);
         let _ = f(hwnd, &mut data);
     }
+}
+
+unsafe fn refresh_widget_backdrop(hwnd: HWND) {
+    let mut rect = RECT::default();
+    let shape = if WIDGET_BLUR.load(Ordering::Relaxed) && GetClientRect(hwnd,&mut rect).is_ok() {
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        Some(backdrop::Shape {rect, radius:(22.0*scale).round() as i32})
+    } else {
+        None
+    };
+    backdrop::set(hwnd,[shape,None]);
 }
 
 /// Windows 10 tidak membulatkan sudut jendela sendiri: potong lewat region supaya blur ikut membulat.
@@ -389,6 +398,7 @@ unsafe fn update_cover(hwnd: HWND) {
                 let _ = ctrl.SetIsVisible(visible);
             }
         });
+        backdrop::sync(hwnd);
     }
 }
 
@@ -770,34 +780,34 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
             left, right: left + px(bw), top: bar_bottom, bottom: rc.bottom,
         });
     }
-    // Accent blur follows the shape of the region. Only keep the larger envelope while animating.
+    // The WebView region is for input and animation only. Blur lives in separate, small windows.
     let bar = if strip {
         CreateRectRgn((left-px(bw*17/100)).max(0),rc.bottom-px(8),(left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
     } else if liquid && moving {
         CreateRectRgn((left-px(bw*17/100)).max(0),bar_bottom-px(bh), (left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
-    } else if blur {
-        let diameter = px((bh as f32 * 0.88).round() as i32);
-        CreateRoundRectRgn(left.max(0),bar_bottom-px(bh),(left+px(bw)).min(rc.right)+1,bar_bottom+1,diameter,diameter)
     } else {
-        CreateRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right),bar_bottom)
+        CreateRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right)+1,bar_bottom+1)
     };
     if bar.is_invalid() { return Err("region dock gagal".into()); }
+    let mut popup_shape = None;
     if pw>0 && ph>0 {
         let shift = req.get("popX").and_then(|v|v.as_i64()).unwrap_or(0).clamp(-1500,1500) as i32;
         let x = ((rc.right-px(pw))/2+px(shift)).clamp(0,(rc.right-px(pw)).max(0));
         let pop_bottom=bar_bottom-px(bh+10);
         let pop_top=(pop_bottom-px(ph)).max(0);
-        let pop = if blur {
-            let diameter = px(2 * n("popRadius",30));
-            CreateRoundRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1,diameter,diameter)
-        } else {
-            CreateRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1)
-        };
+        let pop = CreateRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1);
+        popup_shape = Some(backdrop::Shape {
+            rect: RECT {left:x,top:pop_top,right:x+px(pw),bottom:pop_bottom},
+            radius:px(n("popRadius",30)),
+        });
         if !pop.is_invalid() { let _ = CombineRgn(bar,bar,pop,RGN_OR); let _ = DeleteObject(pop); }
     }
-    if !blur && DOCK_BLUR.swap(false, Ordering::Relaxed) { set_blur(hwnd, false); }
     if SetWindowRgn(hwnd,bar,true) == 0 { let _ = DeleteObject(bar); return Err("region dock gagal diterapkan".into()); }
-    if blur && !DOCK_BLUR.swap(true, Ordering::Relaxed) { set_blur(hwnd, true); }
+    let bar_shape = backdrop::Shape {
+        rect: RECT {left:left.max(0),top:bar_bottom-px(bh),right:(left+px(bw)).min(rc.right),bottom:bar_bottom},
+        radius:px((bh as f32 * 0.44).round() as i32),
+    };
+    backdrop::set(hwnd, [blur.then_some(bar_shape), popup_shape.filter(|_| blur)]);
     let open=pw>0 && ph>0;
     if DOCK_PANEL_OPEN.swap(open,Ordering::Relaxed)!=open {
         if open {let _=SetTimer(hwnd,TIMER_DOCK_OUTSIDE,65,None);} else {let _=KillTimer(hwnd,TIMER_DOCK_OUTSIDE);}
@@ -882,8 +892,9 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     } else if op == "blur" {
         // {"on": true/false}: hanya berlaku kalau blur memang diizinkan untuk widget ini.
         let on = req.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
-        if BLUR_ALLOWED.load(Ordering::Relaxed) {
-            set_blur(hwnd, on);
+        if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() {
+            WIDGET_BLUR.store(on,Ordering::Relaxed);
+            refresh_widget_backdrop(hwnd);
         }
         Ok(serde_json::json!({}))
     } else if op == "menu" && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
@@ -1023,7 +1034,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             });
             apply_round_region(hwnd);
+            if !is_dock() && WIDGET_BLUR.load(Ordering::Relaxed) {
+                refresh_widget_backdrop(hwnd);
+            }
             LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGED => {
+            let result = DefWindowProcW(hwnd,msg,wparam,lparam);
+            backdrop::sync(hwnd);
+            result
         }
         // Mode wallpaper: ikuti jendela wall milik engine (tutup kalau engine sudah hilang, samakan ukuran,
         // dan matikan render saat wall disembunyikan engine karena tertutup jendela lain).
@@ -1125,6 +1144,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_DESTROY => {
+            backdrop::close();
             if PARENT.load(Ordering::Relaxed) == 0 && !PREVIEW.load(Ordering::Relaxed) {
                 if dock_is_primary() {for i in 1..dock_monitors().len() {if let Some(w)=dock_window(i){let _=PostMessageW(w,WM_CLOSE,WPARAM(0),LPARAM(0));}}}
                 save_pos(hwnd);
@@ -1391,7 +1411,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         // Sudut membulat (Windows 11; di Windows 10 diabaikan). 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = bulat.
         let pref: i32 = if base_name == "dock" { 1 } else { 2 };
-        if base_name == "dock" {
+        if liquid_surface {
             let no_border: u32 = 0xffff_fffe; // DWMWA_COLOR_NONE
             let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(34),
                 &no_border as *const u32 as *const core::ffi::c_void,
@@ -1410,15 +1430,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             if glass && !preview {
+                apply_accent(hwnd, false);
                 if blur && !matches!(base_name.as_str(), "dock" | "rak-mini") {
-                    enable_blur(hwnd);
-                } else {
-                    set_blur(hwnd, false); // bening tanpa blur (tanpa ini jendela kaca jadi hitam pekat)
+                    WIDGET_BLUR.store(true,Ordering::Relaxed);
+                    refresh_widget_backdrop(hwnd);
                 }
                 // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
-                if base_name != "dock" && (liquid_surface || windows_build() < 22000) {
-                    let radius = if liquid_surface { 22.0 } else { 20.0 };
-                    ROUND_R.store((radius * scale) as i32, Ordering::Relaxed);
+                if !liquid_surface && windows_build() < 22000 {
+                    ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
                     apply_round_region(hwnd);
                 }
             }

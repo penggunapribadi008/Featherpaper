@@ -90,6 +90,7 @@ body.dropping #glass { box-shadow: inset 0 0 0 1px var(--accent); }
   border-radius: inherit; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .window-open:is(:hover, :focus-visible) { border-color: var(--accent); background: var(--hover); }
+.window-card.drop-window .window-open { border-color:var(--accent); background:var(--accent-soft); }
 .window-title { padding-right: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .window-preview { height: 99px; display: grid; place-items: center; border-radius: 8px; background: var(--surface); }
 .window-preview.native .launcher-icon { visibility: hidden; }
@@ -107,6 +108,27 @@ body.dropping #glass { box-shadow: inset 0 0 0 1px var(--accent); }
 }
 .start-all { padding:4px 9px; background:var(--hover); font-size:11.5px; white-space:nowrap; }
 .start-all:hover, .start-account:hover { border-color:var(--stroke); }
+.start-search {
+  display:flex; align-items:center; flex:none; min-width:0; height:43px;
+  border-radius:12px; padding:0 12px; background:var(--hover); color:var(--sub);
+}
+.start-search:focus-within { box-shadow:inset 0 0 0 1px var(--accent); }
+.start-search svg { width:17px; height:17px; flex:none; }
+.start-search .search-field { flex:1; width:0; min-width:0; background:transparent; height:42px; box-shadow:none; }
+.dock-popup[data-kind="Mulai"] .start-categories {
+  grid-template-columns:repeat(2,minmax(0,1fr)); align-content:start; gap:10px;
+}
+.start-category {
+  min-width:0; padding:9px; border-radius:14px;
+  border:1px solid var(--stroke); background:rgba(var(--bg-card-rgb),var(--card-alpha));
+}
+.start-category-head { display:flex; align-items:center; justify-content:space-between; gap:5px; padding:1px 3px 5px; }
+.start-category-head h3 { font-size:12px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.start-category-head span { color:var(--sub); font-size:11px; }
+.start-category-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
+.start-category-grid .app-tile { min-height:63px; padding:6px 2px; }
+.start-category-grid .app-tile .launcher-icon { width:33px; height:33px; }
+html.narrow-dock .dock-popup[data-kind="Mulai"] .start-categories { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .start-footer { justify-content:space-between; padding:6px 0 0; }
 .start-account { display:flex; align-items:center; gap:8px; min-width:0; }
 .start-account span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -137,8 +159,14 @@ body.dropping #glass { box-shadow: inset 0 0 0 1px var(--accent); }
 .quick-system-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .quick-system-grid .quick-tile {
   flex-direction:column; justify-content:center; align-items:center; gap:5px;
-  height:64px; min-height:0; padding:6px 2px; text-align:center; font-size:11.5px;
+  height:68px; min-height:0; padding:3px 2px; text-align:center; font-size:11.5px;
+  background:transparent;
 }
+.quick-pictogram {
+  height:42px; width:100%; display:grid; place-items:center;
+  border:1px solid var(--stroke); border-radius:10px; background:var(--hover);
+}
+.quick-tile:is(:hover,:focus-visible) .quick-pictogram { background:var(--accent-soft); border-color:var(--accent); }
 .quick-sliders .muted-msg { padding:0 4px; }
 .quick-sliders .quick-range { min-height:37px; margin:5px 0; }
 .quick-sliders .quick-range .control { flex:none; width:27px; height:24px; }
@@ -146,4 +174,9 @@ body.dropping #glass { box-shadow: inset 0 0 0 1px var(--accent); }
 .quick-battery { display:flex; align-items:center; gap:7px; padding:0 5px; }
 .quick-battery svg { width:17px; height:17px; }
 .calendar-card { padding:7px; border:1px solid var(--stroke); background:rgba(var(--bg-card-rgb),var(--card-alpha)); border-radius:13px; }
+.calendar-notifications { padding:8px 9px 7px; }
+.calendar-notifications > strong { display:block; padding:0 4px 4px; font-size:12px; }
+.calendar-date { padding:7px 6px 6px; color:var(--sub); border-bottom:1px solid var(--stroke); }
+.calendar-arrows { display:flex; gap:3px; }
+.calendar-card .outside-month { color:var(--text-muted); }
 .calendar-card .cal-nav { margin:3px 0 4px; }
