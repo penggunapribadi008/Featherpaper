@@ -90,7 +90,5 @@ body.locked #gear, body.locked #close { visibility: hidden; pointer-events: none
 .tile { transition: background-color 130ms ease, translate 130ms ease; }
 .tile:active:not(.dragging) { translate: 0 1px; }
 .ctile .timg { transition: filter 140ms ease; }
-@media (prefers-reduced-motion: reduce) {
-  .tile,.ctile .timg { transition: none; }
-  .timg.pulse,.timg.shake { animation: none; }
-}
+html[data-motion="off"] .tile, html[data-motion="off"] .ctile .timg { transition: none; }
+html[data-motion="off"] .timg:is(.pulse, .shake) { animation: none; }

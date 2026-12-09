@@ -319,15 +319,16 @@
   function readMotion() {
     return fp.call("read", {path:"Dock/dock.json"}).then(function(result) {
       motionCfg = JSON.parse(result.text || "{}").cfg || {};
+      document.documentElement.dataset.motion = fpMotion.enabled(motionCfg) ? "on" : "off";
     }).catch(function(){});
   }
   function animate(element, entering, normal) {
     var duration = fpMotion.scaled(motionCfg, normal);
     if (!duration || !element.animate) return Promise.resolve();
     var visible = {opacity:1, transform:"none"};
-    var hidden = {opacity:0, transform:"translateY(4px) scale(.985)"};
+    var hidden = {opacity:0, transform:"translateY(12px) scale(.96)"};
     return element.animate(entering?[hidden,visible]:[visible,hidden],
-      {duration:duration, easing:"cubic-bezier(.22,1,.36,1)"}).finished.catch(function(){});
+      {duration:duration, easing:"cubic-bezier(.42,0,.58,1)"}).finished.catch(function(){});
   }
   function switchMini(open) {
     if (MODE !== "mini") return;
@@ -339,7 +340,7 @@
     var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s;
     changingSize = true;
     wrap.style.pointerEvents = "none";
-    animate(wrap, false, 110).then(function() {
+    animate(wrap, false, 170).then(function() {
       wrap.classList.add("swap");
       collapsed = !open;
       hideCtx();
@@ -354,7 +355,7 @@
       if (open) loadItems();
       else renderTile();
       wrap.classList.remove("swap");
-      return animate(wrap,true,180);
+      return animate(wrap,true,260);
     }).finally(function() {
       changingSize = false;
       wrap.style.pointerEvents = "";
@@ -631,10 +632,19 @@
   lastLabel = cfg.label; syncLabel();                  // nama rak yang sudah ada ikut terbaca oleh aplikasi
   document.body.classList.toggle("locked", !!cfg.locked);
   fp.bind();
-  $("close").onclick = function() {
-    this.disabled = true;
-    animate($("wrap"),false,130).then(function(){fp.post("close");});
-  };
+  function closeRack(fromHost) {
+    if ($("close").disabled) return;
+    $("close").disabled = true;
+    animate($("wrap"),false,260).then(function(){fp.post(fromHost ? "close-animated" : "close");});
+  }
+  $("close").onclick = function(){closeRack(false);};
+  if (fp.hasHost) window.chrome.webview.addEventListener("message",function(e) {
+    var message = e.data;
+    if (typeof message === "string") {
+      try { message = JSON.parse(message); } catch (_) { return; }
+    }
+    if (message && message.event === "widget-close") closeRack(true);
+  });
   fp.setTint(cfg.tint == null ? fp.defaultTint : cfg.tint);
   if (!fp.hasHost) {
     $("body").innerHTML = '<div class="empty"><b>Rak berjalan lewat Featherpaper</b>Nyalakan widget ini dari tab Widget di aplikasi.</div>';
@@ -642,10 +652,10 @@
     readMotion().then(function(){
       if (MODE === "mini") {
         fp.call("blur",{on:false}).catch(function(){});
-        resizeTile().then(function(){renderTile();animate($("wrap"),true,180);});
+        resizeTile().then(function(){renderTile();animate($("wrap"),true,260);});
       } else {
         applyWin();
-        animate($("wrap"),true,210);
+        animate($("wrap"),true,300);
       }
     });
     if (!fp.preview) setInterval(readMotion,5000);

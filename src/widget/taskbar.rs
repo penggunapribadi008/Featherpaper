@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
-use windows::core::{w, Interface, GUID, PCWSTR, PWSTR};
+use windows::core::{w, BSTR, Interface, GUID, PCWSTR, PWSTR, VARIANT};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
@@ -23,11 +23,18 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
+    COINIT_MULTITHREADED, STGM_READ,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, TreeScope_Descendants,
+    UIA_AutomationIdPropertyId, UIA_InvokePatternId, UIA_NamePropertyId,
+};
 use windows::Win32::UI::Shell::{IShellLinkW, SHAppBarMessage, ShellLink, APPBARDATA};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow, PROPERTYKEY};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -429,14 +436,14 @@ pub unsafe fn tick(hwnd: HWND) {
         let actual=marker().exists();
         if crate::DOCK_FULL.swap(actual,Ordering::Relaxed)!=actual {
             if !actual {reserve(hwnd,false,0);}
-            crate::post_dock_event("dock-shell-changed");
+            crate::post_widget_event("dock-shell-changed");
         }
         return;
     }
     if !HIDDEN_BY_US.load(Ordering::Relaxed) {return;}
     if !crate::dock_all_ready() {
         cleanup(hwnd);crate::DOCK_FULL.store(false,Ordering::Relaxed);
-        crate::post_dock_event("dock-shell-changed");return;
+        crate::post_widget_event("dock-shell-changed");return;
     }
     let trays=tray_windows();
     if FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
@@ -469,36 +476,123 @@ fn system_spawn(exe: &str,args: &[&str]) -> Result<Value,String> {
     std::process::Command::new(exe).args(args).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
     Ok(json!({}))
 }
+
+fn modern_tray() -> bool {
+    static MODERN: OnceLock<bool> = OnceLock::new();
+    *MODERN.get_or_init(|| {
+        winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+            .and_then(|key| key.get_value::<String, _>("CurrentBuildNumber"))
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .is_some_and(|build| build >= 22621)
+    })
+}
+
+unsafe fn invoke_tray_chevron(taskbar: HWND) -> windows::core::Result<bool> {
+    let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+    let root = automation.ElementFromHandle(taskbar)?;
+    let tray_icon = VARIANT::from(BSTR::from("SystemTrayIcon"));
+    let arrow = VARIANT::from(BSTR::from("\u{e971}"));
+    let condition = automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &tray_icon)?;
+    let arrow_condition = automation.CreatePropertyCondition(UIA_NamePropertyId, &arrow)?;
+    let icons = root.FindAll(TreeScope_Descendants, &condition)?;
+    for index in 0..icons.Length()? {
+        let icon = icons.GetElement(index)?;
+        let name = icon.CurrentName()?.to_string();
+        if name.eq_ignore_ascii_case("Show hidden icons")
+            || name.eq_ignore_ascii_case("Tampilkan ikon tersembunyi")
+            || icon.FindFirst(TreeScope_Descendants, &arrow_condition).is_ok()
+        {
+            let invoke: IUIAutomationInvokePattern = icon.GetCurrentPatternAs(UIA_InvokePatternId)?;
+            invoke.Invoke()?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn open_native_tray() -> Result<Value, String> {
+    unsafe {
+        let overflow_visible = || {
+            FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
+                .is_ok_and(|window| IsWindowVisible(window).as_bool())
+        };
+        if overflow_visible() { return Ok(json!({"opened":true})); }
+        let taskbar = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
+            .map_err(|_| "Taskbar Explorer tidak ditemukan".to_string())?;
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(|e| e.to_string())?;
+        let was_hidden = !IsWindowVisible(taskbar).as_bool();
+        if was_hidden {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            let _ = SetPropW(taskbar, w!("FeatherpaperOpeningTray"), HANDLE(now as usize as *mut _));
+            let _ = ShowWindow(taskbar, SW_SHOWNOACTIVATE);
+        }
+        let invoked = invoke_tray_chevron(taskbar);
+        CoUninitialize();
+        if matches!(invoked, Ok(true)) {
+            for _ in 0..12 {
+                if overflow_visible() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        let opened = overflow_visible();
+        if was_hidden {
+            if !opened { let _ = ShowWindow(taskbar, SW_HIDE); }
+            let _ = RemovePropW(taskbar, w!("FeatherpaperOpeningTray"));
+        }
+        invoked.map_err(|e| e.to_string())?;
+        if !opened { return Err("Panel tray tidak terbuka. Aktifkan ikon panah tray di pengaturan Windows.".into()); }
+        Ok(json!({"opened":true}))
+    }
+}
+
+static LEGACY_TRAY: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+
+fn list_legacy_tray() -> Result<Value, String> {
+    let out = powershell(include_str!("dock_tray.ps1"))?;
+    let result: Value = serde_json::from_str(&out).map_err(|e| format!("Respons tray tidak valid: {e}"))?;
+    let entries = result["items"].as_array().ok_or("Daftar tray tidak valid")?;
+    let icons = entries.iter().filter_map(|item| {
+        Some((item["key"].as_str()?.to_owned(), u32::try_from(item["owner"].as_u64()?).ok()?))
+    }).collect();
+    *LEGACY_TRAY.get_or_init(|| Mutex::new(HashMap::new())).lock().map_err(|e| e.to_string())? = icons;
+    Ok(result)
+}
+
+fn click_legacy_tray(req: &Value) -> Result<Value, String> {
+    let key = req["key"].as_str().ok_or("Ikon tray tidak valid")?;
+    let owner = LEGACY_TRAY.get().and_then(|icons| icons.lock().ok()?.get(key).copied())
+        .ok_or("Ikon tray sudah tidak tersedia")?;
+    let mut parts = key.split(':');
+    let parse_error = "Ikon tray tidak valid";
+    let hwnd = usize::from_str_radix(parts.next().ok_or(parse_error)?, 16).map_err(|_| parse_error)?;
+    let id = u32::from_str_radix(parts.next().ok_or(parse_error)?, 16).map_err(|_| parse_error)?;
+    let callback = u32::from_str_radix(parts.next().ok_or(parse_error)?, 16).map_err(|_| parse_error)?;
+    if !(WM_USER..=0xffff).contains(&callback) { return Err(parse_error.into()); }
+    let window = HWND(hwnd as *mut _);
+    let mut pid = 0;
+    let right = req["right"].as_bool().unwrap_or(false);
+    let (down, up) = if right { (WM_RBUTTONDOWN, WM_RBUTTONUP) } else { (WM_LBUTTONDOWN, WM_LBUTTONUP) };
+    unsafe {
+        if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 || pid != owner {
+            return Err("Ikon tray sudah tidak tersedia".into());
+        }
+        let _ = AllowSetForegroundWindow(owner);
+        for message in [down, up] {
+            PostMessageW(window, callback, WPARAM(id as usize), LPARAM(message as isize))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(json!({}))
+}
+
 pub fn system_action(req: &Value) -> Result<Value,String> {
     let cmd=req.get("cmd").and_then(Value::as_str).unwrap_or("");
     match cmd {
-        "tray_list" => {
-            let build = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
-                .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
-                .and_then(|key| key.get_value::<String, _>("CurrentBuildNumber"))
-                .ok()
-                .and_then(|value| value.parse::<u32>().ok())
-                .unwrap_or(0);
-            let script = if build >= 22621 {
-                include_str!("dock_tray_open.ps1")
-            } else {
-                include_str!("dock_tray.ps1")
-            };
-            let out = powershell(script)?;
-            return serde_json::from_str(&out).map_err(|e| format!("Respons tray tidak valid: {e}"));
-        }
-        "tray_click" => {
-            let key = req["key"].as_str().unwrap_or("");
-            if key.len() > 34 || key.split(':').count() != 3
-                || !key.split(':').all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_hexdigit()))
-            {
-                return Err("Ikon tray tidak valid".into());
-            }
-            let right = if req["right"].as_bool().unwrap_or(false) { "$true" } else { "$false" };
-            let script = format!("$trayKey='{key}'; $trayRight={right};\n{}", include_str!("dock_tray.ps1"));
-            powershell(&script)?;
-            return Ok(json!({}));
-        }
+        "tray_prepare" => return if modern_tray() { Ok(json!({"native":true})) } else { list_legacy_tray() },
+        "tray_list" => return if modern_tray() { open_native_tray() } else { list_legacy_tray() },
+        "tray_click" => return click_legacy_tray(req),
         "lock" => return system_spawn("rundll32.exe", &["user32.dll,LockWorkStation"]),
         "signout" => return system_spawn("shutdown.exe", &["/l"]),
         "restart" => return system_spawn("shutdown.exe", &["/r","/t","0"]),

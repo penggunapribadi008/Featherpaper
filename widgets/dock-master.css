@@ -15,6 +15,8 @@ html,body{font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webki
 #wrap .it{border-radius:15px;height:calc(var(--dock-height) - 12px);padding:9px 4px;display:grid;place-items:center}
 #wrap .it>div:first-child{max-height:calc(var(--s) - 8px);max-width:calc(var(--s) - 8px);filter:drop-shadow(0 4px 8px #0003)}
 #wrap .it .dot{bottom:3px;height:4px;width:5px}#wrap .it.act .dot{width:14px;background:var(--accent)}
+#wrap .it:is(:hover, .act) { background: transparent; }
+#wrap .it:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
 body.liquid-hidden #wrap #glass{inset:calc(var(--dock-height) + var(--dock-offset) - 3px) -12px calc(0px - var(--dock-offset)) -12px;border-radius:999px 999px 0 0;opacity:.14;box-shadow:none;backdrop-filter:blur(0px) saturate(100%) contrast(100%)}
 #wrap>.dock-left,#wrap>.lane,#wrap>.dock-right,#wrap>.dock-overflow{transition:transform var(--anim-duration) var(--ease-liquid)}
 body.liquid-hidden #wrap>.dock-overflow{transform:translateY(calc(var(--dock-height) + var(--dock-offset) + 7px));pointer-events:none}
@@ -94,3 +96,24 @@ body.dropping #glass { box-shadow: inset 0 0 0 1px var(--accent); }
   border-radius: 7px; background: none; color: inherit; cursor: pointer; font: inherit;
 }
 .window-close:hover { background: var(--danger); color: white; }
+.start-footer { align-items: center; }
+.start-footer .pop-row:last-child { flex: none; width: auto; }
+.start-power {
+  position: absolute;
+  z-index: 2;
+  right: 20px;
+  bottom: 64px;
+  width: min(232px, calc(100% - 40px));
+  display: grid;
+  gap: 3px;
+  padding: 6px;
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 22px rgba(var(--shadow-color), .24);
+}
+.start-power .pop-row { background: transparent; }
+.start-power .pop-row:hover { background: var(--hover); }
+.results > .muted-msg { grid-column: 1 / -1; }
+.dock-popup:is([data-kind="Mulai"],[data-kind="Cari"]) .app-tile:hover { background: transparent; }
+.dock-popup:is([data-kind="Mulai"],[data-kind="Cari"]) .app-tile:hover .launcher-icon { filter: brightness(1.14); }

@@ -285,7 +285,7 @@
         t.onclick = flip; t.onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } };
         return t;
       }
-      row("Animasi Dock, panel, dan Rak", "Ikuti pengaturan kurangi gerakan Windows", toggle("animationEnabled", true));
+      row("Animasi Dock, panel, dan Rak", "Nyalakan atau matikan animasi Featherpaper", toggle("animationEnabled", true));
       row("Kecepatan animasi", "Durasi lebih pendek membuat gerakan lebih cepat", rng("animationDuration",200,1500,50,function(v){return v+" ms";}));
       pg.appendChild(el("div", "sect", "Pengganti taskbar"));
       row("Tampilkan aplikasi yang sedang terbuka", "Titik di bawah ikon = terbuka; klik untuk menampilkan atau meminimalkan", toggle("showRunning", true));

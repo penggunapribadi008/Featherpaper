@@ -73,6 +73,8 @@ const TIMER_BEEP: usize = 4;
 const TIMER_TRAY: usize = 5;
 const TIMER_PREVIEW: usize = 6;
 const TIMER_DOCK_OUTSIDE: usize = 7;
+const TIMER_WIDGET_CLOSE: usize = 8;
+static WIDGET_CLOSING: AtomicBool = AtomicBool::new(false);
 static DOCK_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static DOCK_CHILDREN: Mutex<Vec<(usize, std::process::Child)>> = Mutex::new(Vec::new());
 static DOCK_MON_RECT: Mutex<Option<(i32,i32,i32,i32)>> = Mutex::new(None);
@@ -668,9 +670,12 @@ unsafe fn dock_all_ready() -> bool {
         GetWindowRect(hwnd,&mut wr).is_ok() && wr.bottom-wr.top>=160 && MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)==target
     })
 }
-fn post_dock_event(event:&str) {
-    let message=serde_json::json!({"event":event}).to_string();
-    CTRL.with(|c| {if let Some(wv)=c.borrow().as_ref().and_then(|ctrl| unsafe { ctrl.CoreWebView2() }.ok()) {let _=unsafe{wv.PostWebMessageAsString(&HSTRING::from(message))};}});
+fn post_widget_event(event: &str) -> bool {
+    let message = HSTRING::from(serde_json::json!({"event":event}).to_string());
+    CTRL.with(|c| {
+        let webview = c.borrow().as_ref().and_then(|ctrl| unsafe { ctrl.CoreWebView2() }.ok());
+        webview.is_some_and(|wv| unsafe { wv.PostWebMessageAsString(&message) }.is_ok())
+    })
 }
 /// The main dock supervises one sibling process per additional monitor; siblings never own Explorer's saved state.
 unsafe fn dock_monitor_tick(hwnd:HWND) {
@@ -698,7 +703,7 @@ unsafe fn dock_monitor_tick(hwnd:HWND) {
     if let Some(r)=mons.get(i) {
         let current=(r.left,r.top,r.right,r.bottom);
         let changed=DOCK_MON_RECT.lock().map(|mut old| {let change=*old!=Some(current);*old=Some(current);change}).unwrap_or(false);
-        if changed {post_dock_event("dock-monitor-changed");}
+        if changed {post_widget_event("dock-monitor-changed");}
     }
 }
 
@@ -798,7 +803,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     #[cfg(feature = "taskbar")]
     if op == "system" && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         let cmd=req.get("cmd").and_then(|v|v.as_str()).unwrap_or("");
-        if matches!(cmd,"tray_list"|"tray_click"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
+        if matches!(cmd,"tray_list"|"tray_prepare"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
             if SYSTEM_BUSY.swap(true,Ordering::AcqRel) {
                 if let Some(wv)=sender {let reply=serde_json::json!({"id":id,"ok":false,"error":"Kontrol sistem sedang bekerja. Coba lagi."});let _=wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));}
                 return;
@@ -980,7 +985,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         let mut pt=POINT::default();
                         if GetCursorPos(&mut pt).is_ok() {
                             let hit=WindowFromPoint(pt);
-                            if hit!=hwnd && GetAncestor(hit,GA_ROOT)!=hwnd {post_dock_event("dock-outside");}
+                            if hit!=hwnd && GetAncestor(hit,GA_ROOT)!=hwnd {post_widget_event("dock-outside");}
                         }
                     }
                 }
@@ -1008,6 +1013,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = KillTimer(hwnd, TIMER_TRAY);
                     remove_balloon_icon(hwnd);
                 }
+                TIMER_WIDGET_CLOSE => {
+                    let _ = KillTimer(hwnd, TIMER_WIDGET_CLOSE);
+                    let _ = DestroyWindow(hwnd);
+                }
                 TIMER_PREVIEW => {
                     if !preview_alive() {
                         let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -1022,6 +1031,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_EXITSIZEMOVE => {
             save_pos(hwnd);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let animated = !PREVIEW.load(Ordering::Relaxed)
+                && (is_dock() || NAME.get().is_some_and(|name| matches!(name.split('~').next(), Some("rak" | "rak-mini"))));
+            if animated && wparam.0 == 0 {
+                if WIDGET_CLOSING.swap(true, Ordering::Relaxed) {
+                    return LRESULT(0);
+                }
+                if post_widget_event("widget-close") && SetTimer(hwnd, TIMER_WIDGET_CLOSE, 1750, None) != 0 {
+                    return LRESULT(0);
+                }
+            }
+            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -1420,10 +1443,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else if text == "drag" {
                             let _ = ReleaseCapture();
                             SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
-                        } else if text == "close" {
-                            write_closed_marker();
-                            if is_dock() && !dock_is_primary() {if let Some(main)=dock_window(0){let _=PostMessageW(main,WM_CLOSE,WPARAM(0),LPARAM(0));}}
-                            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        } else if matches!(text.as_str(), "close" | "close-animated") {
+                            if text == "close" {
+                                write_closed_marker();
+                                if is_dock() && !dock_is_primary() {if let Some(main)=dock_window(0){let _=PostMessageW(main,WM_CLOSE,WPARAM(0),LPARAM(0));}}
+                            }
+                            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(1), LPARAM(0));
                         } else if let Some(rest) = text.strip_prefix("alarm|") {
                             set_alarm(rest);
                         } else if let Some(js) = text.strip_prefix("b|") {

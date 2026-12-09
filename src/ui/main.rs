@@ -309,7 +309,7 @@ fn stop_widget(name: String) {
         if let Some(raw) = handle {
             unsafe {
                 let h = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
-                if WaitForSingleObject(h, 1500).0 == 258 {
+                if WaitForSingleObject(h, 2100).0 == 258 {
                     session_log(&format!("Widget {name} tidak merespons; hentikan proses lama {pid}"));
                     let _ = TerminateProcess(h, 1);
                     let _ = WaitForSingleObject(h, 1000);
