@@ -180,3 +180,32 @@ html.narrow-dock .dock-popup[data-kind="Mulai"] .start-categories { grid-templat
 .calendar-arrows { display:flex; gap:3px; }
 .calendar-card .outside-month { color:var(--text-muted); }
 .calendar-card .cal-nav { margin:3px 0 4px; }
+
+/* The desktop compositor supplies the live background. WebView only paints tint and controls. */
+#wrap #glass, #popup.dock-popup { backdrop-filter:none; }
+.launcher-columns { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); min-height:0; flex:1; gap:16px; }
+.launcher-columns.single-column {grid-template-columns:minmax(0,1fr);}
+.launcher-left,.launcher-right { min-width:0; min-height:0; overflow:auto; padding:0 4px; }
+.launcher-right {border-inline-start:1px solid var(--stroke); padding-inline-start:16px;}
+.launcher-columns .section-label {font-size:13px; font-weight:600; color:var(--ink); margin:10px 0;}
+#popup .launcher-left .app-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(64px,100%),1fr));overflow:visible;}
+#popup .launcher-left .app-grid .app-tile {min-width:0;max-width:90px;}
+.launcher-recent {margin-top:20px;}
+.launcher-list .app-letter {display:block;margin:12px 8px 4px;color:var(--sub);}
+#popup :is(.launcher-list,.launcher-recent) .app-tile {flex-direction:row;justify-content:flex-start;text-align:left;gap:10px;width:100%;min-height:39px;padding:4px 8px;}
+#popup :is(.launcher-list,.launcher-recent) .launcher-icon {width:27px;height:27px;flex:none;}
+#popup :is(.launcher-list,.launcher-recent) .tile-name {text-align:left;}
+#popup .app-pin-menu {position:absolute;z-index:12;padding:5px;width:max-content;max-width:95%;background:rgb(var(--bg-glass-rgb));color:var(--ink);border:1px solid var(--stroke);border-radius:10px;box-shadow:0 4px 16px #0005;}
+.app-pin-menu button {display:flex;width:100%;}
+.app-pin-menu button:disabled {opacity:.55;}
+#popup[data-kind="Hidden icons"] {padding:7px;border-radius:10px;}
+#popup .tray-grid {grid-template-columns:repeat(3,1fr);gap:3px;}
+#popup[data-kind="Kontrol sistem"] {border-radius:13px;padding:18px 18px 9px;}
+.quick-system-grid {gap:8px 10px;}
+.quick-pictogram {border-radius:7px;height:39px;}
+.quick-sliders .quick-range {background:transparent;padding-inline:0;}
+.notif-header {display:flex;align-items:center;justify-content:space-between;}
+.notif-list {max-height:118px;overflow:auto;}
+.notif-card {padding:8px;border-bottom:1px solid var(--stroke);}
+.notif-card div {color:var(--sub);font-size:12px;}
+@media(max-width:620px){.launcher-columns{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:6px;}.launcher-right{padding-inline-start:6px;}}

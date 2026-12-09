@@ -648,7 +648,7 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
         }
     }
     if (r.left,r.top,r.right-r.left,r.bottom-r.top) != (x,y,pw,ph) {
-        let _ = MoveWindow(hwnd, x, y, pw, ph, true);
+        let _ = SetWindowPos(hwnd, HWND::default(), x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
     }
 }
 
@@ -786,7 +786,8 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     } else if liquid && moving {
         CreateRectRgn((left-px(bw*17/100)).max(0),bar_bottom-px(bh), (left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
     } else {
-        CreateRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right)+1,bar_bottom+1)
+        let diameter = 2 * px((bh as f32 * 0.44).round() as i32);
+        CreateRoundRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right)+1,bar_bottom+1,diameter,diameter)
     };
     if bar.is_invalid() { return Err("region dock gagal".into()); }
     let mut popup_shape = None;
@@ -795,7 +796,8 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
         let x = ((rc.right-px(pw))/2+px(shift)).clamp(0,(rc.right-px(pw)).max(0));
         let pop_bottom=bar_bottom-px(bh+10);
         let pop_top=(pop_bottom-px(ph)).max(0);
-        let pop = CreateRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1);
+        let diameter = 2 * px(n("popRadius",30));
+        let pop = CreateRoundRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1,diameter,diameter);
         popup_shape = Some(backdrop::Shape {
             rect: RECT {left:x,top:pop_top,right:x+px(pw),bottom:pop_bottom},
             radius:px(n("popRadius",30)),
@@ -807,7 +809,7 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
         rect: RECT {left:left.max(0),top:bar_bottom-px(bh),right:(left+px(bw)).min(rc.right),bottom:bar_bottom},
         radius:px((bh as f32 * 0.44).round() as i32),
     };
-    backdrop::set(hwnd, [blur.then_some(bar_shape), popup_shape.filter(|_| blur)]);
+    backdrop::set(hwnd, [blur.then_some(bar_shape), popup_shape.filter(|_| blur && req["popBlur"].as_bool().unwrap_or(true))]);
     let open=pw>0 && ph>0;
     if DOCK_PANEL_OPEN.swap(open,Ordering::Relaxed)!=open {
         if open {let _=SetTimer(hwnd,TIMER_DOCK_OUTSIDE,65,None);} else {let _=KillTimer(hwnd,TIMER_DOCK_OUTSIDE);}
@@ -860,7 +862,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     #[cfg(feature = "taskbar")]
     if op == "system" && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         let cmd=req.get("cmd").and_then(|v|v.as_str()).unwrap_or("");
-        if matches!(cmd,"tray_list"|"tray_prepare"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
+        if matches!(cmd,"notification_list"|"notification_clear"|"tray_list"|"tray_prepare"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
             if SYSTEM_BUSY.swap(true,Ordering::AcqRel) {
                 if let Some(wv)=sender {let reply=serde_json::json!({"id":id,"ok":false,"error":"Kontrol sistem sedang bekerja. Coba lagi."});let _=wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));}
                 return;

@@ -1,38 +1,16 @@
 use std::cell::RefCell;
-use windows::core::{w, Interface};
-use windows::Foundation::Numerics::Vector2;
-use windows::System::{DispatcherQueue, DispatcherQueueController};
-use windows::UI::Composition::{CompositionRoundedRectangleGeometry, Compositor, SpriteVisual};
-use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::core::w;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
-use windows::Win32::System::WinRT::{
-    CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
-};
 use windows::Win32::UI::WindowsAndMessaging::*;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Shape {
     pub rect: RECT,
     pub radius: i32,
 }
 
-struct Surface {
-    hwnd: HWND,
-    clip: Option<SmoothClip>,
-    last_size: (i32, i32, i32),
-}
-
-struct SmoothClip {
-    _target: DesktopWindowTarget,
-    _queue: Option<DispatcherQueueController>,
-    visual: SpriteVisual,
-    geometry: CompositionRoundedRectangleGeometry,
-}
-
+struct Surface { instance: HINSTANCE, bands: Vec<HWND> }
 #[derive(Default)]
 struct Layers {
     surfaces: [Option<Surface>; 2],
@@ -47,41 +25,8 @@ unsafe extern "system" fn backdrop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     match msg {
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_ERASEBKGND => LRESULT(1),
+
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
-}
-
-impl SmoothClip {
-    unsafe fn new(hwnd: HWND) -> windows::core::Result<Self> {
-        let options = DispatcherQueueOptions {
-            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
-            threadType: DQTYPE_THREAD_CURRENT,
-            apartmentType: DQTAT_COM_NONE,
-        };
-        let queue = if DispatcherQueue::GetForCurrentThread().is_ok() {
-            None
-        } else {
-            Some(CreateDispatcherQueueController(options)?)
-        };
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, (&TRUE as *const BOOL).cast(), 4)?;
-        let compositor = Compositor::new()?;
-        let desktop: ICompositorDesktopInterop = compositor.cast()?;
-        let target = desktop.CreateDesktopWindowTarget(hwnd, true)?;
-        let visual = compositor.CreateSpriteVisual()?;
-        let geometry = compositor.CreateRoundedRectangleGeometry()?;
-        visual.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
-        visual.SetBrush(&compositor.CreateHostBackdropBrush()?)?;
-        target.SetRoot(&visual)?;
-        Ok(Self { _target: target, _queue: queue, visual, geometry })
-    }
-
-    fn resize(&self, width: i32, height: i32, radius: i32) -> windows::core::Result<()> {
-        let size = Vector2 { X:width as f32, Y:height as f32 };
-        let radius = Vector2 { X:radius as f32, Y:radius as f32 };
-        self.geometry.SetSize(size)?;
-        self.geometry.SetCornerRadius(radius)?;
-        self.visual.SetSize(size)
     }
 }
 
@@ -91,29 +36,19 @@ impl Surface {
         let class = w!("FeatherpaperBackdrop");
         let _ = RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(backdrop_proc),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
             hInstance: instance,
             lpszClassName: class,
             ..Default::default()
         });
-        let modern = super::windows_build() >= 22000;
-        let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-        let hwnd = CreateWindowExW(
-            if modern { ex | WS_EX_NOREDIRECTIONBITMAP } else { ex },
-            class, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, instance, None,
-        )?;
-        let clip = if modern { SmoothClip::new(hwnd).ok() } else { None };
-        if clip.is_none() {
-            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex.0 as isize);
-            super::apply_accent(hwnd, true);
-        }
-        Ok(Self { hwnd, clip, last_size:(0,0,0) })
+        Ok(Self {instance,bands:Vec::new()})
     }
 
     unsafe fn position(&mut self, owner: HWND, origin: RECT, shape: Shape) {
         // Leave a small inset beneath the WebView's antialiased border, including on Windows 10.
-        let inset = if self.clip.is_some() { 1 } else { 3 };
+        let inset = 1;
         let x = origin.left + shape.rect.left + inset;
-        let y = origin.top + shape.rect.top + inset;
+        let screen_y = origin.top + shape.rect.top + inset;
         let width = shape.rect.right - shape.rect.left - 2 * inset;
         let height = shape.rect.bottom - shape.rect.top - 2 * inset;
         if width < 2 || height < 2 {
@@ -121,23 +56,46 @@ impl Surface {
             return;
         }
         let radius = (shape.radius - inset).clamp(1, width.min(height) / 2);
-        if self.last_size != (width,height,radius) {
-            if let Some(clip) = &self.clip {
-                if clip.resize(width,height,radius).is_err() { self.hide(); return; }
-            } else {
-                let region = CreateRoundRectRgn(0,0,width+1,height+1,2*radius,2*radius);
-                if region.is_invalid() || SetWindowRgn(self.hwnd,region,false) == 0 {
-                    if !region.is_invalid() { let _ = DeleteObject(region); }
-                    self.hide();
-                    return;
+        {
+            // Legacy DWM blurs the bounding box even with a rounded window region.
+            // Tile only the interior. Each band's window bounds clip its live backdrop.
+            let mut rectangles = Vec::new();
+            let mut y = 0;
+            while y < radius {
+                let edge = |row:i32| {
+                    let d = f64::from(radius - row) - 0.5;
+                    (f64::from(radius) - (f64::from(radius).powi(2) - d*d).sqrt()).ceil() as i32
+                };
+                let inset = edge(y);
+                let mut end = y+1;
+                while end < radius && edge(end)==inset {end+=1;}
+                if width>2*inset {
+                    rectangles.push((inset,y,width-2*inset,end-y));
+                    rectangles.push((inset,height-end,width-2*inset,end-y));
                 }
+                y=end;
             }
-            self.last_size = (width,height,radius);
+            if height>2*radius {rectangles.push((0,radius,width,height-2*radius));}
+            while self.bands.len() < rectangles.len() {
+                
+                let Ok(band) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                    w!("FeatherpaperBackdrop"), w!(""), WS_POPUP, 0,0,1,1,None,None,self.instance,None)
+                    else {self.hide();return};
+                super::apply_accent(band,true);
+                self.bands.push(band);
+            }
+            for (&band, rect) in self.bands.iter().zip(rectangles.iter().map(Some).chain(std::iter::repeat(None))) {
+                if let Some(&(dx,dy,w,h))=rect {
+                    let _=SetWindowPos(band,owner,x+dx,screen_y+dy,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOCOPYBITS);
+                } else {let _=ShowWindow(band,SW_HIDE);}
+            }
         }
-        let _ = SetWindowPos(self.hwnd, owner, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
-    unsafe fn hide(&self) { let _ = ShowWindow(self.hwnd, SW_HIDE); }
+    unsafe fn hide(&self) {
+        for band in &self.bands {let _ = ShowWindow(*band, SW_HIDE);}
+
+    }
 }
 
 pub(super) unsafe fn set(owner: HWND, shapes: [Option<Shape>; 2]) {
@@ -173,7 +131,8 @@ pub(super) unsafe fn close() {
     LAYERS.with(|layers| {
         if let Ok(mut layers) = layers.try_borrow_mut() {
             for surface in layers.surfaces.iter_mut().filter_map(Option::take) {
-                let _ = DestroyWindow(surface.hwnd);
+                for band in surface.bands {let _=DestroyWindow(band);}
+
             }
         }
     });

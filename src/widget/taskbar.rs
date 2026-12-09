@@ -703,9 +703,32 @@ fn click_legacy_tray(req: &Value) -> Result<Value, String> {
     Ok(json!({}))
 }
 
+fn notifications(clear: bool) -> windows::core::Result<Value> {
+    use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
+    use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
+    let listener = UserNotificationListener::Current()?;
+    if listener.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
+        return Ok(json!({"available":false}));
+    }
+    if clear { listener.ClearNotifications()?; }
+    let list = listener.GetNotificationsAsync(NotificationKinds::Toast)?.get()?;
+    let binding = KnownNotificationBindings::ToastGeneric()?;
+    let mut items = Vec::new();
+    for entry in list {
+        let Ok(content) = entry.Notification().and_then(|n| n.Visual()).and_then(|v| v.GetBinding(&binding)) else {continue};
+        let texts: Vec<String> = content.GetTextElements()?.into_iter()
+            .filter_map(|t| t.Text().ok().map(|s|s.to_string())).collect();
+        if texts.is_empty() {continue;}
+        let app = entry.AppInfo().and_then(|a|a.DisplayInfo()).and_then(|d|d.DisplayName()).unwrap_or_default();
+        items.push(json!({"app":app.to_string(),"title":texts[0],"body":texts[1..].join(" ")}));
+    }
+    Ok(json!({"available":true,"items":items}))
+}
+
 pub fn system_action(req: &Value) -> Result<Value,String> {
     let cmd=req.get("cmd").and_then(Value::as_str).unwrap_or("");
     match cmd {
+        "notification_list" | "notification_clear" => return notifications(cmd == "notification_clear").map_err(|e| e.to_string()),
         "tray_prepare" => return if modern_tray() { Ok(json!({"native":true})) } else { list_legacy_tray() },
         "tray_list" => return if modern_tray() { open_native_tray() } else { list_legacy_tray() },
         "tray_click" => return click_legacy_tray(req),

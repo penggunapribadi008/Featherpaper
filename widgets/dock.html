@@ -173,7 +173,7 @@
     $("popup").style.left="calc(50% + "+offset+"px)";
     $("popup").style.bottom=(height+10+(auto?margin:0))+"px";
     if(previewing||!fp.hasHost){document.documentElement.style.setProperty("--dock-offset",margin+"px");$("popup").style.bottom=(height+10+margin)+"px";return Promise.resolve(true);}
-    var args={w:Math.round(frameW),h:Math.round(frameH),barW:Math.round(width),barH:height,popW:Math.round(pw),popH:Math.round(ph),popX:Math.round(offset),margin:auto?0:margin,barOffset:auto?margin:0,liquid:auto,strip:stripOnly&&!displayPanel,moving:dockMoving,blur:fp.blurOn&&!dockMoving&&!hiddenDock&&!exitingDock,popRadius:$("popup").dataset.kind==="Tindakan aplikasi"?16:22};
+    var args={w:Math.round(frameW),h:Math.round(frameH),barW:Math.round(width),barH:height,popW:Math.round(pw),popH:Math.round(ph),popX:Math.round(offset),margin:auto?0:margin,barOffset:auto?margin:0,liquid:auto,strip:stripOnly&&!displayPanel,moving:dockMoving,popBlur:!!panel&&!$("popup").classList.contains("panel-pending")&&!$("popup").getAnimations().some(function(a){return a.playState==="running";}),blur:fp.blurOn&&!dockMoving&&!hiddenDock&&!exitingDock,popRadius:Math.round(parseFloat(getComputedStyle($("popup")).borderTopLeftRadius)||22)};
     var key=JSON.stringify(args);if(key===lastFrame)return frameQueue;lastFrame=key;
     frameQueue=frameQueue.catch(function(){}).then(function(){return fp.call("dockframe",args);}).then(function(){return true;}).catch(function(e){lastFrame="";toast("Gagal menata dock: "+e.message);return false;});
     return frameQueue;
@@ -300,12 +300,12 @@
   function openPanel(title,sub,width,height){
     clearTimeout(panelCloseTimer);closingPanel=null;$("popup").classList.remove("panel-exit");
     if(panel&&panel.dispose)panel.dispose();if(panel&&panel.cancel)panel.cancel({id:0});panel={width:width,height:height,anchor:(title==="Mulai"||title==="Cari")?0:lastAnchor};if(hiddenDock)setDockHidden(false);clearTimeout(hideTimer);$("popup").dataset.kind=title;$("popup").setAttribute("aria-label",title);$("popTitle").textContent=title;$("popSub").textContent=sub||"";$("popBody").replaceChildren();$("popup").hidden=false;$("popup").classList.remove("panel-enter");$("popup").classList.add("panel-pending");
-    layout().then(function(){if(panel&&$("popup").dataset.kind===title){$("popup").classList.remove("panel-pending");void $("popup").offsetWidth;$("popup").classList.add("panel-enter");}});return $("popBody");
+    layout().then(function(){if(panel&&$("popup").dataset.kind===title){$("popup").classList.remove("panel-pending");void $("popup").offsetWidth;$("popup").classList.add("panel-enter");Promise.allSettled($("popup").getAnimations().map(function(a){return a.finished;})).then(layout);}});return $("popBody");
   }
   function closePanel(){
     if(!panel)return;trayContext=null;var old=panel;panel=null;closingPanel=old;if(old.dispose)old.dispose();if(old.cancel)old.cancel({id:0});
     $("popup").classList.remove("panel-enter","panel-pending");$("popup").classList.add("panel-exit");
-    clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},panelDuration(180));
+    layout();clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},panelDuration(180));
   }
   function togglePanel(title,fn){if(panel && $("popTitle").textContent===title){closePanel();return;}fn();}
   $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});window.addEventListener("blur",function(){if(!previewing)setTimeout(function(){if(!document.hasFocus()&&trayContext!==panel&&!dropActive)closePanel();},120);});
@@ -389,7 +389,7 @@
   function launcher(focus) {
     var title = focus ? "Cari" : "Mulai";
     togglePanel(title, function() {
-      var body = openPanel(title, "", focus ? 620 : 660, 470);
+      var body = openPanel(title, "", focus ? 640 : 790, 540);
       var input = el("input", "search-field");
       input.placeholder = "Cari aplikasi…";
       input.setAttribute("aria-label", "Cari aplikasi");
@@ -400,7 +400,14 @@
       power.hidden = true;
       power.setAttribute("aria-label","Pilihan daya");
       toolbar.append(heading);
-      body.append(search, toolbar, results, footer, power);
+      var columns = el("div","launcher-columns"), left = el("section","launcher-left"), right = el("section","launcher-right");
+      var recent = el("div","launcher-recent"), list = el("div","launcher-list");
+      var listTitle = el("h3","section-label");
+      listTitle.textContent = "All apps";
+      right.append(listTitle,list);
+      left.append(toolbar,results,recent);
+      columns.append(left,right);
+      body.append(search,columns,footer,power);
       var all = false, expandedPins = false, loading = false;
       var toggleApps = el("button","start-all");
       toggleApps.textContent = "All apps ›";
@@ -447,7 +454,7 @@
           var app = entry.target.app;
           setIcon(entry.target, {p:app.abs,n:app.name});
         });
-      }, {root:results,rootMargin:"100px"});
+      }, {root:body,rootMargin:"100px"});
       panel.dispose = function(){icons.disconnect();};
 
       function appEntry(app) {
@@ -474,7 +481,14 @@
         icons.observe(icon);
         button.append(icon, label);
         button.title = app.name;
-        button.onclick = function(){closePanel();action("launch",{target:app.abs});};
+        button.onclick = function(){
+          closePanel();
+          if(previewing){toast("Buka "+app.name);return;}
+          fp.call("launch",{target:app.abs}).then(function(){
+            st.cfg.startRecent = [app].concat((st.cfg.startRecent || []).filter(function(a){return !sameApp(a,app);})).slice(0,6);
+            save();
+          }).catch(function(e){toast(e.message);});
+        };
         button.draggable = true;
         button.ondragstart = function(e) {
           launcherDrag = app;
@@ -484,70 +498,72 @@
         button.ondragend = function(){launcherDrag=null;clearPlacement();};
         button.oncontextmenu = function(e) {
           e.preventDefault();
-          rememberAnchor(e,button);
-          ownMenu([{id:20,label:"Sematkan ke Dock"}]).then(function(choice) {
-            if (choice.id === 20) addPaths([app.abs],null,undefined,app.name);
-          });
+          e.stopPropagation();
+          showPinMenu(app,button,e);
         };
         return button;
       }
-      function pinnedGroups(items) {
-        var categories = [
-          ["Produktivitas", /word|excel|powerpoint|outlook|onenote|calendar|catatan|notepad|teams/i],
-          ["Developer & Tools", /visual studio|vscode|code\b|github|git\b|terminal|powershell|windbg|windhawk/i],
-          ["Sistem & Utilitas", /explorer|settings|pengaturan|security|calculator|kalkulator|task manager/i],
-          ["Kreatif & Gaming", /steam|xbox|game|paint|photos|studio|davinci|blender|kamera|camera|obs\b/i],
-          ["Aplikasi lain", /./]
-        ];
-        var groups = categories.map(function(){return [];});
-        items.forEach(function(app) {
-          var index = categories.findIndex(function(category){return category[1].test(app.name);});
-          groups[Math.max(0,index)].push(app);
-        });
-        groups.forEach(function(apps,index) {
-          if (!apps.length) return;
-          var section = el("section","start-category"), header = el("div","start-category-head");
-          var name = el("h3"), count = el("span"), grid = el("div","start-category-grid");
-          name.textContent = categories[index][0];
-          count.textContent = apps.length;
-          header.append(name,count);
-          apps.forEach(function(app){grid.append(tile(app));});
-          section.append(header,grid);
-          results.append(section);
-        });
-      }
-      function draw() {
-        var query = input.value.trim().toLocaleLowerCase("id");
-        var pins = unique(st.items.map(function(item){return {name:item.n || nameOf(item.p), abs:item.p};}));
-        var catalog = appsCache || [];
-        var items = [];
-        if (query) {
-          items = unique(pins.concat(catalog)).filter(function(app){return app.name.toLocaleLowerCase("id").includes(query);});
-          items.sort(function(a,b) {
-            var ranked = function(item){return item.name.toLocaleLowerCase("id").startsWith(query) ? 0 : 1;};
-            return ranked(a) - ranked(b) || a.name.localeCompare(b.name,"id");
-          });
-          items = items.slice(0,36);
-        } else if (all) {
-          items = catalog;
-        } else if (!focus) {
-          items = expandedPins ? pins : pins.slice(0,12);
+      function sameApp(a,b){return a.abs.toLowerCase()===b.abs.toLowerCase();}
+      function pins(){
+        if (!Array.isArray(st.cfg.startPins)) {
+          st.cfg.startPins = unique(st.items.map(function(i){return {abs:i.target || i.p,name:i.n || nameOf(i.p)};}));
         }
-        heading.textContent = query ? "Hasil pencarian" : all ? "Semua aplikasi" : focus ? "" : "Aplikasi disematkan";
-        heading.hidden = !heading.textContent;
-        toggleApps.textContent = all ? "‹ Kembali" : "All apps ›";
-        morePins.hidden = all || !!query || focus || pins.length <= 12;
-        morePins.textContent = expandedPins ? "Ringkas" : "Semua sematan";
+        return st.cfg.startPins;
+      }
+      var pinMenu=null;
+      function dismiss(){
+        if(pinMenu){pinMenu.remove();pinMenu=null;}
+      }
+      body.addEventListener("pointerdown",function(e){if(pinMenu && !pinMenu.contains(e.target))dismiss();},true);
+      body.addEventListener("keydown",function(e){if(e.key==="Escape" && pinMenu){e.stopPropagation();dismiss();}});
+      function showPinMenu(app,button,e){
+        dismiss();
+        var pinned=pins().some(function(a){return sameApp(a,app);});
+        var inDock=st.items.some(function(i){return [i.target,i.p].some(function(p){return p && p.toLowerCase()===app.abs.toLowerCase();});});
+        var menu=pinMenu=el("div","app-pin-menu");
+        menu.setAttribute("role","group");
+        menu.setAttribute("aria-label",app.name);
+        body.append(menu);
+        var dockChoice=line(menu,inDock?"Sudah disematkan di Dock":"Sematkan di Dock","",function(){dismiss();addPaths([app.abs],null,undefined,app.name);});
+        dockChoice.disabled=inDock;
+        var startChoice=line(menu,pinned?"Lepas dari Start Menu":"Sematkan di Start Menu","",function(){
+          st.cfg.startPins=pinned?pins().filter(function(a){return !sameApp(a,app);}):pins().concat(app);
+          dismiss();save();draw();
+        });
+        var bounds=$("popup").getBoundingClientRect(), anchor=button.getBoundingClientRect();
+        menu.style.left=clamp((e.clientX || anchor.left)-bounds.left,4,bounds.width-menu.offsetWidth-4)+"px";
+        menu.style.top=clamp((e.clientY || anchor.bottom)-bounds.top,4,bounds.height-menu.offsetHeight-4)+"px";
+        (inDock?startChoice:dockChoice).focus();
+      }
+      function draw(){
+        var query=input.value.trim().toLocaleLowerCase("id"), catalog=appsCache || [];
+        var searching=!!query || focus, full=all || searching;
+        columns.classList.toggle("single-column",full);
+        right.hidden=full;
+        recent.hidden=full;
+        heading.textContent=query?"Hasil pencarian":all?"Semua aplikasi":focus?"Cari aplikasi":"Disematkan";
+        toggleApps.textContent=all?"‹ Kembali":"All apps ›";
+        var saved=pins();
+        morePins.hidden=full || saved.length<=12;
+        morePins.textContent=expandedPins?"Ringkas":"Semua sematan";
         icons.disconnect();
-        results.replaceChildren();
-        var grouped = !query && !focus && !all && items.length > 0;
-        results.classList.toggle("start-categories",grouped);
-        if (grouped) pinnedGroups(items);
-        else items.forEach(function(app){results.append(tile(app));});
-        if (items.length) return;
-        var empty = loading ? "Memuat aplikasi Windows…" : query || all ? "Aplikasi tidak ditemukan."
-          : focus ? "Ketik untuk mencari aplikasi." : "Sematkan aplikasi dari Semua aplikasi.";
-        message(results,empty);
+        list.replaceChildren();results.replaceChildren();recent.replaceChildren();
+        var entries=query?unique(saved.concat(catalog)).filter(function(a){return a.name.toLocaleLowerCase("id").includes(query);}):
+          all?catalog:focus?[]:expandedPins?saved:saved.slice(0,12);
+        entries.forEach(function(app){results.append(tile(app));});
+        if(!entries.length)message(results,loading?"Memuat aplikasi…":query?"Aplikasi tidak ditemukan.":focus?"Ketik untuk mencari aplikasi.":all?"Belum ada aplikasi.":"Klik kanan aplikasi untuk menyematkannya.");
+        if(full)return;
+        var title=el("h3","section-label");title.textContent="Rekomendasi";recent.append(title);
+        var history=st.cfg.startRecent || [];
+        history.forEach(function(app){recent.append(tile(app));});
+        if(!history.length)message(recent,"Aplikasi yang kamu buka dari Start akan muncul di sini.");
+        var lastLetter="";
+        catalog.forEach(function(app){
+          var letter=Array.from(app.name)[0].toLocaleUpperCase("id");
+          if(letter!==lastLetter){var header=el("strong","app-letter");header.textContent=letter;list.append(header);lastLetter=letter;}
+          list.append(tile(app));
+        });
+        if(!catalog.length)message(list,loading?"Memuat aplikasi…":"Belum ada aplikasi.");
       }
       function loadApps() {
         if (loading || appsCache || previewing) return;
@@ -563,6 +579,7 @@
       }
       input.oninput = function(){setPower(false);if(input.value.trim())loadApps();draw();};
       draw();
+      loadApps();
       if (focus) input.focus();
     });
   }
@@ -588,7 +605,28 @@
       var body = openPanel("Kalender","",372,443);
       var notifications = el("div","calendar-card calendar-notifications"), notificationLabel = el("strong");
       notificationLabel.textContent = "Notifikasi";
-      notifications.append(notificationLabel);
+      var header=el("div","notif-header"), notices=el("div","notif-list"), clear=el("button","start-all");
+      clear.textContent="Hapus semua";clear.hidden=true;
+      header.append(notificationLabel,clear);notifications.append(header,notices);
+      function refreshNotifications(cmd){
+        if(previewing)return;
+        sys(cmd).then(function(r){
+          if(!notices.isConnected)return;
+          notices.replaceChildren();
+          clear.hidden=!r.available || !r.items || !r.items.length;
+          if(!r.available)return;
+          (r.items || []).forEach(function(item){
+            var card=el("article","notif-card");
+            [item.app,item.title,item.body].forEach(function(text,index){
+              if(text){var part=el(index===1?"strong":"div");part.textContent=text;card.append(part);}
+            });
+            notices.append(card);
+          });
+          if(!notices.childElementCount)message(notices,"Tidak ada notifikasi.");
+        }).catch(function(){clear.hidden=true;});
+      }
+      clear.onclick=function(){refreshNotifications("notification_clear");};
+      refreshNotifications("notification_list");
       line(notifications,"Buka notifikasi Windows","",function(){systemLink("notifications");},"bell");
       var calendar = el("div","calendar-card"), date = el("div","calendar-date");
       date.textContent = today.toLocaleDateString("id-ID",{weekday:"long",day:"numeric",month:"long",year:"numeric"});
@@ -604,12 +642,12 @@
       function draw() {
         label.textContent = month.toLocaleDateString("id-ID",{month:"long",year:"numeric"});
         grid.replaceChildren();
-        ["Sen","Sel","Rab","Kam","Jum","Sab","Min"].forEach(function(name) {
+        ["Min","Sen","Sel","Rab","Kam","Jum","Sab"].forEach(function(name) {
           var cell = el("span","weekday");
           cell.textContent = name;
           grid.append(cell);
         });
-        var first = 1 - (month.getDay() + 6) % 7;
+        var first = 1 - month.getDay();
         for (var index = 0; index < 42; index++) {
           var day = new Date(month.getFullYear(),month.getMonth(),first+index);
           var cell = el("span","day");
@@ -637,7 +675,7 @@
 
   function hiddenPanel() {
     togglePanel("Hidden icons", function() {
-      var body = openPanel("Hidden icons", "", 210, 126);
+      var body = openPanel("Hidden icons", "", 156, 112);
       var current = panel, grid = el("div", "app-grid tray-grid");
       body.append(grid);
       var status = message(body, "Memuat ikon tray Windows…");
@@ -670,7 +708,7 @@
         }
         status.hidden = grid.childElementCount > 0;
         status.textContent = "Tidak ada ikon tersembunyi.";
-        current.height = status.hidden ? Math.max(60, Math.min(320, Math.ceil(grid.childElementCount / 4) * 41 + 15)) : 76;
+        current.height = status.hidden ? Math.max(60, Math.min(320, Math.ceil(grid.childElementCount / 3) * 41 + 15)) : 76;
         layout();
       }
       function failed(e) {
@@ -701,7 +739,7 @@
   function brightnessRow(b){var row=el("div","quick-range",glyph("sliders")),input=el("input"),value=el("span");input.type="range";input.min="0";input.max="100";input.disabled=true;input.setAttribute("aria-label","Kecerahan");value.textContent="—";row.append(input,value);b.append(row);var status=message(b,"Memeriksa kecerahan layar…");if(previewing){status.textContent="Mode demo";return;}sys("brightness_get").then(function(r){if(!row.isConnected)return;input.value=r.value;value.textContent=r.value+"%";input.disabled=false;status.hidden=true;}).catch(function(){if(row.isConnected)status.textContent="Monitor tidak mendukung kontrol kecerahan ini.";});input.oninput=function(){value.textContent=input.value+"%";};input.onchange=function(){sys("brightness_set",{value:Number(input.value)}).catch(function(e){status.textContent=e.message;});};}
   function quickPanel() {
     togglePanel("Kontrol sistem",function() {
-      var body=openPanel("Kontrol sistem","",378,406);
+      var body=openPanel("Kontrol sistem","",360,338);
       var tiles=el("div","quick-tiles quick-system-grid");
       body.append(tiles);
       var entries = [
