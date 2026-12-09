@@ -670,7 +670,7 @@ unsafe fn dock_all_ready() -> bool {
 }
 fn post_dock_event(event:&str) {
     let message=serde_json::json!({"event":event}).to_string();
-    CTRL.with(|c| {if let Some(wv)=c.borrow().as_ref().and_then(|ctrl|ctrl.CoreWebView2().ok()) {let _=unsafe{wv.PostWebMessageAsString(&HSTRING::from(message))};}});
+    CTRL.with(|c| {if let Some(wv)=c.borrow().as_ref().and_then(|ctrl| unsafe { ctrl.CoreWebView2() }.ok()) {let _=unsafe{wv.PostWebMessageAsString(&HSTRING::from(message))};}});
 }
 /// The main dock supervises one sibling process per additional monitor; siblings never own Explorer's saved state.
 unsafe fn dock_monitor_tick(hwnd:HWND) {
