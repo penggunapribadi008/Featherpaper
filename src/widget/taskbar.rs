@@ -369,6 +369,7 @@ fn system_spawn(exe: &str,args: &[&str]) -> Result<Value,String> {
 pub fn system_action(req: &Value) -> Result<Value,String> {
     let cmd=req.get("cmd").and_then(Value::as_str).unwrap_or("");
     match cmd {
+        "tray_list" => { let out=powershell(include_str!("dock_tray.ps1"))?; return serde_json::from_str(&out).map_err(|e|format!("Respons tray tidak valid: {}",e)); },
         "lock" => return system_spawn("rundll32.exe", &["user32.dll,LockWorkStation"]),
         "signout" => return system_spawn("shutdown.exe", &["/l"]),
         "restart" => return system_spawn("shutdown.exe", &["/r","/t","0"]),

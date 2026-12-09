@@ -54,7 +54,7 @@
 (function () {
   "use strict";
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
-  var DEF = { size: 44, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
+  var DEF = { size: 56, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
   var tab = "isi", iconUrl = {}, rootAbs = "";
   var cache = { apps: null, desktop: null };
 
@@ -76,6 +76,7 @@
     return fp.call("read", { path: FILE }).then(function (r) {
       var s = { items: [], cfg: Object.assign({}, DEF) };
       if (r.text) { try { var j = JSON.parse(r.text); s.items = Array.isArray(j.items) ? j.items : []; s.cfg = Object.assign({}, DEF, j.cfg || {}); if (!s.cfg.glassFix114) { s.cfg.size = 44; s.cfg.zoom = 1.08; s.cfg.margin = 12; s.cfg.tint = null; s.cfg.compactV6 = true; s.cfg.glassFix114 = true; } } catch (e) {} }
+      if(!s.cfg.scaleFix117){s.cfg.size=Math.max(56,Number(s.cfg.size)||56);s.cfg.moveDesktop=false;s.cfg.scaleFix117=true;}
       return s;
     });
   }
@@ -110,7 +111,7 @@
   function loadIcon(box) {
     var p = box.getAttribute("data-icon"), px = Number(box.getAttribute("data-px")) || 64;
     box.removeAttribute("data-icon");
-    fp.call("icon", { target: p, size: px }).then(function (r) {
+    fp.call("icon", { target: p, size: 256 }).then(function (r) {
       if (!r || !r.abs) return;
       iconUrl[p] = fileUrl(r.abs);
       var img = new Image(); img.onload = function () { box.innerHTML = ""; box.style.background = "none"; box.appendChild(img); }; img.src = iconUrl[p];
@@ -119,15 +120,12 @@
 
   /* ---- tab: Isi ---- */
   function addItems(paths) {
-    return mutate(function (s) {
-      paths.forEach(function (p) {
-        if (!s.items.some(function (x) { return x.p.toLowerCase() === p.toLowerCase(); })) s.items.push({ p: p, n: nameOf(p) });
-      });
-    });
+    return Promise.all(paths.map(function(p){if(/^https?:/i.test(p))return {p:p,n:nameOf(p),target:p};return fp.call("dockPin",{target:p}).then(function(r){return {p:r.path,n:nameOf(p),target:p};}).catch(function(){return {p:p,n:nameOf(p),target:p};});})).then(function(items){return mutate(function(s){items.forEach(function(it){if(!s.items.some(function(x){return x.p.toLowerCase()===it.p.toLowerCase()||(x.target||x.p).toLowerCase()===it.target.toLowerCase();}))s.items.push(it);});});});
   }
   function pageIsi() {
     var pg = $("page"); pg.innerHTML = "";
     var bar = el("div", "bar");
+    var imp=el("button","btn ghost","Impor pin Windows");imp.onclick=function(){fp.call("taskbarPins").then(function(r){return addItems((r.entries||[]).map(function(e){return e.abs;}));}).then(function(){toast("Pintasan Windows diimpor; atur urutan dengan drag.");pageIsi();}).catch(function(e){toast(e.message);});};pg.appendChild(imp);
     var b1 = el("button", "btn", "Tambah file"), b2 = el("button", "btn ghost", "Tambah situs web"), b3 = el("button", "btn ghost", "Buka folder Dock");
     b1.onclick = function () {
       fp.call("pick", {}, null, 600000).then(function (r) {
@@ -148,7 +146,7 @@
       if (!s.items.length) { pg.appendChild(el("div", "none", "Dock masih kosong.<br>Tambahkan dari tab Aplikasi, Desktop, atau tombol di atas.")); return; }
       s.items.forEach(function (it, i) {
         var li = el("div", "li");
-        li.appendChild(iconBox(it.p, 64));
+        li.appendChild(iconBox(it.target || it.p, 256));
         var tx = el("div", "tx"); tx.innerHTML = '<div class="nm">' + esc(it.n || nameOf(it.p)) + '</div><div class="pt">' + esc(it.p) + "</div>";
         li.appendChild(tx);
         function mini(label, title, fn, dis) { var b = el("button", "mini", label); b.title = title; if (dis) b.disabled = true; else b.onclick = fn; li.appendChild(b); }
@@ -163,7 +161,7 @@
       observeIcons(pg);
     });
   }
-  function move(i, j) { mutate(function (s) { if (j < 0 || j >= s.items.length) return; var m = s.items.splice(i, 1)[0]; s.items.splice(j, 0, m); }).then(pageIsi); }
+  function move(i, j) { mutate(function (s) { if (j < 0 || j >= s.items.length) return; var m = s.items.splice(i, 1)[0]; s.items.splice(j, 0, m); s.cfg.appOrder=[]; }).then(pageIsi); }
 
   /* ---- tab: Aplikasi (Start Menu) ---- */
   function pageApps() {
@@ -193,24 +191,12 @@
   }
 
   /* ---- tab: Desktop (rapikan) ---- */
-  function handlePicked(paths) {
-    return Promise.all([fp.call("desktop"), readState(), fp.call("root")]).then(function (r) {
-      var dsk = (r[0].entries || []).map(function (e) { return e.abs.toLowerCase(); });
-      rootAbs = r[2].path;
-      var move = r[1].cfg.moveDesktop ? paths.filter(function (p) { return dsk.indexOf(p.toLowerCase()) >= 0; }) : [];
-      var keep = paths.filter(function (p) { return move.indexOf(p) < 0; });
-      if (!move.length) return addItems(keep).then(function () { toast(keep.length + " item ditambahkan."); pageIsi(); });
-      return fp.call("import", { path: BERKAS, paths: move }, null, 600000).then(function (res) {
-        var moved = (res.moved || []).map(function (n) { return rootAbs + "\\Dock\\Berkas\\" + n; });
-        return addItems(keep.concat(moved)).then(function () { toast(moved.length + " item dipindahkan dari Desktop ke Dock."); pageIsi(); });
-      });
-    });
-  }
+  function handlePicked(paths) {return addItems(paths).then(function(){toast("Pintasan ditambahkan; file asli tetap di tempatnya.");pageIsi();});}
   function pageDesktop() {
     var pg = $("page"); pg.innerHTML = "";
-    pg.appendChild(el("div", "note", "Pilih item di Desktop yang mau dirapikan. Item yang dipilih <b>dipindahkan</b> ke Dokumen\\Featherpaper\\Dock\\Berkas dan muncul di Dock, jadi desktopmu bersih."));
+    pg.appendChild(el("div", "note", "Pilih item Desktop untuk membuat pintasan. File asli tetap di tempatnya."));
     var bar = el("div", "bar"); bar.style.paddingTop = "8px";
-    var all = el("button", "btn ghost", "Pilih semua"), lnk = el("button", "btn ghost", "Pilih pintasan"), go = el("button", "btn", "Pindahkan ke Dock");
+    var all = el("button", "btn ghost", "Pilih semua"), lnk = el("button", "btn ghost", "Pilih pintasan"), go = el("button", "btn", "Sematkan ke Dock");
     bar.appendChild(all); bar.appendChild(lnk); bar.appendChild(go); pg.appendChild(bar);
     var list = el("div"); pg.appendChild(list);
     fp.call("desktop").then(function (r) {
@@ -229,15 +215,8 @@
       lnk.onclick = function () { boxes.forEach(function (b) { b.cb.checked = /\.(lnk|url)$/i.test(b.e.name); }); };
       go.onclick = function () {
         var sel = boxes.filter(function (b) { return b.cb.checked; }).map(function (b) { return b.e.abs; });
-        if (!sel.length) { toast("Pilih dulu item yang mau dipindahkan."); return; }
-        toast("Memindahkan...", 60000);
-        fp.call("root").then(function (rr) {
-          rootAbs = rr.path;
-          return fp.call("import", { path: BERKAS, paths: sel }, null, 600000);
-        }).then(function (res) {
-          var moved = (res.moved || []).map(function (n) { return rootAbs + "\\Dock\\Berkas\\" + n; });
-          return addItems(moved).then(function () { toast(moved.length + " item dipindahkan ke Dock" + ((res.failed || []).length ? ", " + res.failed.length + " gagal." : ".")); pageDesktop(); });
-        }).catch(function (e) { toast("Gagal: " + e.message); });
+        if (!sel.length) { toast("Pilih dulu item yang mau disematkan."); return; }
+        addItems(sel).then(function(){toast("Pintasan ditambahkan; file asli tidak dipindahkan.");pageDesktop();}).catch(function(e){toast(e.message);});
       };
     }).catch(function (e) { list.innerHTML = '<div class="none">Gagal membaca Desktop: ' + esc(e.message) + "</div>"; });
   }
@@ -255,13 +234,10 @@
         w.appendChild(i); w.appendChild(v); return w;
       }
       function cur(key) { return key === "tint" ? (s.cfg.tint == null ? (fp.blurOn?32:55) : s.cfg.tint) : s.cfg[key]; }
-      row("Ukuran ikon", null, rng("size", 28, 64, 2, function (v) { return v + " px"; }));
+      row("Ukuran Dock", "Tinggi Dock mengikuti ukuran ini", rng("size", 42, 84, 2, function (v) { return v + " px"; }));
       row("Efek membesar", "1 = tanpa efek", rng("zoom", 1, 1.25, 0.05, function (v) { return v.toFixed(2) + "x"; }));
       row("Jarak dari bawah", "Dari tepi bawah layar / taskbar asli", rng("margin", 0, 60, 2, function (v) { return v + " px"; }));
       row("Kegelapan kaca", null, rng("tint", 10, 90, 1, function (v) { return v + "%"; }));
-      var sw = el("div", "sw" + (s.cfg.moveDesktop ? " on" : ""));
-      sw.onclick = function () { var v = !sw.classList.contains("on"); sw.classList.toggle("on", v); mutate(function (st) { st.cfg.moveDesktop = v; }); };
-      row("Pindahkan item Desktop saat ditambahkan", "Supaya desktop bersih; item yang bukan di Desktop hanya dirujuk", sw);
       function toggle(key, defOn) {
         var on = s.cfg[key] == null ? defOn : !!s.cfg[key];
         var t = el("div", "sw" + (on ? " on" : "")); t.setAttribute("role", "switch"); t.tabIndex = 0; t.setAttribute("aria-checked", String(on));

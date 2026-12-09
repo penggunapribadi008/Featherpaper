@@ -213,6 +213,10 @@ fn do_import(root: &Path, dir: &Path, sources: &[String]) -> Value {
                 moved.push(dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(label));
                 continue;
             }
+            if dir.starts_with(root.join("Dock")) {
+                failed.push(json!({"name":label,"error":"Pintasan gagal dibuat; file asli tidak dipindahkan"}));
+                continue;
+            }
         }
         if !src_allowed(root, &src) {
             failed.push(json!({ "name": label, "error": "tidak boleh dipindahkan" }));
@@ -543,6 +547,36 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
             Ok(json!({ "apps": out }))
         }
 
+        // Dock pins are references, never an import of the target file.
+        "dockPin" => {
+            need_launch()?;
+            let t = text_arg(req, "target");
+            let p = Path::new(t);
+            if !p.exists() { return Err("Target tidak ditemukan".into()); }
+            if p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")) {
+                return Ok(json!({"path":t,"shortcut":true}));
+            }
+            let dir = root.join("Dock").join("Shortcuts");
+            std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+            let key = fnv(&t.to_lowercase());
+            let dst = dir.join(format!("{key:016x}.lnk"));
+            if dst.exists() || make_shortcut(p,&dst).is_ok() {
+                return Ok(json!({"path":dst.to_string_lossy(),"shortcut":true}));
+            }
+            // If the optional lnk feature is unavailable, keep the original path only.
+            Ok(json!({"path":t,"shortcut":false}))
+        }
+        "taskbarPins" => {
+            need_launch()?;
+            let ad = std::env::var("APPDATA").map_err(|e|e.to_string())?;
+            let dir = PathBuf::from(ad).join("Microsoft").join("Internet Explorer").join("Quick Launch").join("User Pinned").join("TaskBar");
+            let mut found = Vec::new();
+            scan_lnk(&dir,0,&mut found);
+            found.sort_by(|a,b|a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            let entries: Vec<Value> = found.into_iter().map(|(n,p)|json!({"name":n,"abs":p})).collect();
+            Ok(json!({"entries":entries}))
+        }
+
         // Ikon asli (PNG, di-cache di Dokumen\Featherpaper\Dock\icons). Hasil: jalur PNG absolut.
         "icon" => {
             need_launch()?;
@@ -553,7 +587,7 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
                 return Err("berkas tidak ditemukan".into());
             }
             let mtime = millis(std::fs::metadata(p).ok().and_then(|m| m.modified().ok()));
-            let key = fnv(&format!("{}|{}|{}", t.to_lowercase(), size, mtime));
+            let key = fnv(&format!("v2|{}|{}|{}", t.to_lowercase(), size, mtime));
             let dir = root.join("Dock").join("icons");
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let out = dir.join(format!("{key:016x}.png"));

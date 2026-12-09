@@ -64,3 +64,16 @@ body.liquid-hidden #glass{background:rgba(180,200,240,.15);border-color:transpar
 
 /* 1.1.6: comfortable app size; preserve compact status area. */
 :root{--s:44px}#wrap{height:59px;padding:5px 10px}.it{padding:3px}.dock-left .control{width:27px;height:37px}.dock-left .control svg{width:19px;height:19px}.dock-right .control{height:33px}.dock-right .clock strong{font-size:11px}.dock-right .clock small{font-size:9px}#wrap button:focus:not(:focus-visible){outline:none;background:transparent}#wrap button:focus-visible{outline:1px solid var(--blue);outline-offset:-2px}.device-list{display:flex;flex-direction:column;gap:4px;min-height:0}.quick-range input:disabled{opacity:.4}.pop-footer .pop-row{min-height:33px}
+
+/* 1.1.7: whole-dock sizing, not only application art. Layout dimensions are CSS pixels. */
+#wrap,html.dock-demo #wrap{height:78px;padding:8px 14px;gap:9px}
+#wrap .dock-left,#wrap .dock-right{gap:4px;padding:0 8px}
+#wrap .dock-left{padding-left:0}#wrap .dock-right{padding-right:0}
+.dock-left .control{width:39px;height:48px;border-radius:12px}.dock-left .control svg{width:26px;height:26px}
+.dock-right .control{width:27px;height:43px;border-radius:10px}.dock-right .control svg,.dock-right .quick-group svg{width:18px;height:18px}
+.dock-right .quick-group{width:auto;gap:5px;padding:0 5px}.dock-right .clock{min-width:61px;padding:3px 6px}.dock-right .clock strong{font-size:15px}.dock-right .clock small{font-size:11px}
+.lane{gap:7px;padding:3px 3px 5px}.it{padding:4px;border-radius:12px}.it img,.launcher-icon img,.tray-icon{image-rendering:auto;object-fit:contain}.it .dot{height:3px;width:7px}.it.act .dot{width:15px}
+.it[data-count]:not([data-count=""])::after{font-size:11px}.dock-overflow{width:19px;height:44px;font-size:24px}.dock-popup{padding:18px;border-radius:22px;font-size:15px}.pop-head,.pop-body{zoom:1.25}.pop-body{scrollbar-width:none!important}.pop-head .control{flex:none}.tray-icon{width:32px;height:32px;display:block}.tray-grid{flex:none;overflow:visible}.tile-name{font-size:11px}.pop-head .pop-title{font-weight:600}.ph{font-size:22px}.dock-popup,.dock-popup *{scrollbar-width:none!important}.dock-popup *::-webkit-scrollbar{display:none!important}
+
+/* Compact fallback only for unusually narrow monitor / demo surfaces. */
+html.narrow-dock #wrap{padding-left:5px;padding-right:5px;gap:3px}html.narrow-dock #wrap .dock-left,html.narrow-dock #wrap .dock-right{gap:2px;padding:0 3px}html.narrow-dock .dock-left .control{width:27px}html.narrow-dock .dock-left .control svg{width:21px;height:21px}html.narrow-dock .dock-right .control{width:20px}html.narrow-dock .dock-right .control svg,html.narrow-dock .dock-right .quick-group svg{width:14px;height:14px}html.narrow-dock .dock-right .quick-group{width:auto;gap:2px;padding:0 2px}html.narrow-dock .dock-right .clock{min-width:43px;padding:2px}html.narrow-dock .dock-right .clock strong{font-size:12px}html.narrow-dock .dock-right .clock small{font-size:9px}html.narrow-dock .dock-overflow{width:14px}

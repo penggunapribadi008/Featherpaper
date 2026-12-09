@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="fp-title" content="Dock">
 <meta name="fp-desc" content="Floating Dock: launcher, aplikasi terbuka, panel jendela, kalender dan kontrol sistem. Mode pengganti taskbar opsional.">
-<meta name="fp-size" content="520x59">
+<meta name="fp-size" content="680x78">
 <meta name="fp-glass" content="1">
 <meta name="fp-perm" content="launch">
 <meta name="fp-topmost" content="1">
@@ -25,7 +25,7 @@
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
   // showRunning: tampilkan aplikasi yang sedang terbuka. hideTaskbar: sembunyikan taskbar Windows asli (Dock jadi penggantinya).
   // reserve: sisakan ruang di bawah layar supaya jendela yang di-maximize tidak menutupi Dock (hanya dengan hideTaskbar).
-  var DEF = { size: 44, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
+  var DEF = { size: 56, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
   var st = { items: [], cfg: Object.assign({}, DEF) };
   var rootAbs = "", lastMtime = 0, ignoreUntil = 0, iconUrl = {}, drag = null, busy = false;
   var wins = [], grp = { pinned: [], un: [] }, order = {}, orderN = 0, lastStruct = "", taskbarOK = true, pollT = null, lastH = 76, shellSig = "";
@@ -68,6 +68,7 @@
         // One-time mapping of the old default to the approved V6 size.
         if (!st.cfg.glassFix114) { st.cfg.size = 44; st.cfg.zoom = 1.08; st.cfg.margin = 12; st.cfg.tint = null; st.cfg.compactV6 = true; st.cfg.glassFix114 = true; if (!previewing) save(); }
         if (!st.cfg.sizeFix116) { if (Number(st.cfg.size) === 36) st.cfg.size=44; st.cfg.sizeFix116=true; if(!previewing) save(); }
+        if (!st.cfg.scaleFix117) { st.cfg.size = Math.max(56, Number(st.cfg.size)||56); st.cfg.moveDesktop=false; st.cfg.scaleFix117=true; if(!previewing) save(); }
       } catch (e) {}
     });
   }
@@ -89,21 +90,22 @@
   }
 
   /* ---- tampilan ---- */
-  function size() { return clamp(Number(st.cfg.size) || 44, 28, 64); }
-  function gap() { return 5; }
+  function size() { return clamp(Number(st.cfg.size) || 56, 42, 84); }
+  function gap() { return 7; }
   function layout() {
+    document.documentElement.classList.toggle("narrow-dock",limits.w<650);
     var count = st.items.length + grp.un.length;
     var s = size(), margin = clamp(Number(st.cfg.margin)||0,0,60), auto=autoEnabled();
-    var rowWidth = count ? count*s+Math.max(0,count-1)*5+(grp.un.length && st.items.length?10:0)+4 : 145;
+    var rowWidth = count ? count*s+Math.max(0,count-1)*gap()+(grp.un.length && st.items.length?10:0)+4 : 145;
     var sideWidth = $("left").offsetWidth + $("right").offsetWidth;
-    var naturalWidth = Math.max(210,rowWidth+sideWidth+30);
+    var naturalWidth = Math.max(210,rowWidth+sideWidth+56);
     var width = Math.min(limits.w-24, naturalWidth);
     var overflow = count>0 && width<naturalWidth;
     $("scrollPrev").hidden = !overflow; $("scrollNext").hidden = !overflow;
-    var height=s+15;lastH=height;visibleWidth=width;
+    var height=s+22;lastH=height;visibleWidth=width;
     if(!auto){hiddenDock=false;stripOnly=false;document.body.classList.remove("liquid-hidden");}
-    var pw=panel?Math.min(panel.width||430,limits.w-24):0;
-    var ph=panel?Math.max(60,Math.min(panel.height||370,limits.h-height-margin-22)):0;
+    var pw=panel?Math.min((panel.width||430)*1.28,limits.w-24):0;
+    var ph=panel?Math.max(60,Math.min((panel.height||370)*1.28,limits.h-height-margin-22)):0;
     var offset=panel?clamp(panel.anchor||0,-(limits.w-pw)/2+12,(limits.w-pw)/2-12):0;
     var edgeExtra=auto?24:0;
     var frameW=Math.min(limits.w-4,Math.ceil(Math.max(width+edgeExtra,pw+Math.abs(offset)*2)));
@@ -238,7 +240,11 @@
     input.oninput=draw;draw();if(focus)setTimeout(function(){input.focus();},100);if(!appsCache&&!previewing)fp.call("apps").then(function(r){appsCache=r.apps||[];if(input.isConnected)draw();}).catch(function(e){if(input.isConnected)toast(e.message);});});}
   function powerPanel(){var b=openPanel("Daya","",250,260);[["Kunci layar","lock"],["Keluar akun","signout"],["Restart","restart"],["Shut down","shutdown"]].forEach(function(pair){line(b,pair[0],"",function(){if(pair[1]==="lock"){closePanel();action("system",{cmd:"lock"});return;}var confirmBody=openPanel("Konfirmasi",pair[0],250,160);line(confirmBody,"Batal","",powerPanel);line(confirmBody,"Ya, "+pair[0],"Simpan pekerjaan terlebih dahulu",function(){closePanel();action("system",{cmd:pair[1]});},"power");},"power");});}
   function calendarPanel(){togglePanel("Kalender",function(){var d=new Date(),b=openPanel("Kalender","",278,330),month=new Date(d.getFullYear(),d.getMonth(),1),nav=el("div","cal-nav"),prev=el("button","control","‹"),next=el("button","control","›"),label=el("strong"),grid=el("div","cal-grid");var time=el("div","calendar-time"),date=el("div","section-label");time.textContent=d.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});date.textContent=d.toLocaleDateString("id-ID",{weekday:"long",day:"numeric",month:"long",year:"numeric"});nav.append(prev,label,next);b.append(time,date,el("hr","pop-divider"),nav,grid);function draw(){label.textContent=month.toLocaleDateString("id-ID",{month:"long",year:"numeric"});grid.replaceChildren();["Sen","Sel","Rab","Kam","Jum","Sab","Min"].forEach(function(x){var c=el("span","weekday");c.textContent=x;grid.append(c);});var off=(month.getDay()+6)%7;for(var i=0;i<off;i++)grid.append(el("span"));var n=new Date(month.getFullYear(),month.getMonth()+1,0).getDate();for(var i=1;i<=n;i++){var c=el("span","day"+(i===d.getDate()&&month.getMonth()===d.getMonth()&&month.getFullYear()===d.getFullYear()?" today":""));c.textContent=i;grid.append(c);}}prev.onclick=function(){month.setMonth(month.getMonth()-1);draw();};next.onclick=function(){month.setMonth(month.getMonth()+1);draw();};draw();});}
-  function hiddenPanel(){togglePanel("Hidden icons",function(){var b=openPanel("Hidden icons","",195,195);var grid=el("div","app-grid tray-grid");b.append(grid);if(previewing){["Security","OneDrive","Steam","Discord","NVIDIA","USB","Spotify","Featherpaper"].forEach(function(n,i){var t=el("button","app-tile"),ico=el("span","tray-art");ico.textContent=["🛡️","☁️","🎮","💬","🟢","🔌","🎵","🪶"][i];t.append(ico);t.title=n;t.onclick=function(){toast("Demo: "+n);};grid.append(t);});}else{var m=el("div","muted-msg");m.textContent="Ikon tray asli belum dapat diambil. Gunakan taskbar Windows untuk mengakses aplikasi background.";b.append(m);}line(b,"Tampilkan taskbar Windows","Akses tray asli",function(){setReplacement(false);},"desktop");});}
+  function hiddenPanel(){togglePanel("Hidden icons",function(){var b=openPanel("Hidden icons","",250,260),grid=el("div","app-grid tray-grid");b.append(grid);var status=el("div","muted-msg");status.textContent="Memuat ikon tray Windows…";b.append(status);
+    if(previewing){status.textContent="Pratinjau: ikon asli hanya tersedia di Windows.";}
+    else sys("tray_list").then(function(r){if(!grid.isConnected)return;status.textContent="";(r.items||[]).forEach(function(item){var t=el("button","app-tile"),ico=el("img","tray-icon"),label=el("span","tile-name");ico.src="data:image/png;base64,"+item.png;label.textContent=item.name||"Ikon tray";t.title=label.textContent;t.append(ico,label);t.onclick=function(){toast("Gunakan tray Windows untuk membuka menu ikon ini.");};grid.append(t);});if(!grid.childElementCount)status.textContent="Explorer tidak menyediakan ikon melalui toolbar lama.";else status.textContent="Ikon asli (pratinjau). Menu aplikasi tersedia di tray Windows.";}).catch(function(e){if(status.isConnected)status.textContent="Tray belum tersedia: "+e.message;});
+    line(b,"Tampilkan taskbar Windows","Akses menu tray asli",function(){setReplacement(false);},"desktop");});}
+
   function notificationPanel(){togglePanel("Notifikasi",function(){var b=openPanel("Notifikasi","",300,310);if(previewing){["Featherpaper","Windows Security","Discord"].forEach(function(n){var card=el("div","notice-card");line(card,n,"Contoh notifikasi",function(){card.remove();},"bell");b.append(card);});}else{var empty=el("div","empty-state",glyph("bell"));var label=el("div","muted-msg");label.textContent="Notifikasi asli belum terhubung";empty.append(label);b.append(empty);}line(b,"Buka notifikasi Windows","",function(){closePanel();action("system",{cmd:"notifications"});},"bell");});}
   function systemLink(cmd){closePanel();action("system",{cmd:cmd});}
   var sysQueue=Promise.resolve();
@@ -273,7 +279,7 @@
       var d = el("div", "it"); d.title = label; d.dataset.pin = String(i);
       d.setAttribute("role", "button"); d.tabIndex = 0; d.setAttribute("aria-label", label);
       var box = el("div"); box.style.cssText = "width:100%;height:100%"; d.appendChild(box);
-      setIcon(box, it);
+      setIcon(box, it.target && !/\.(lnk|url)$/i.test(it.target) ? {p:it.target,n:label} : it);
       d.appendChild(el("i", "dot"));
       function primary() { var ws = wsOf(d); if (ws.length) activateGroup(ws); else launch(it, d); }
       d.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); primary(); } });
@@ -339,7 +345,7 @@
       busy = false;
       if (winActions(gp.wins, r.id)) return;
       if (r.id === 20 && gp.exe && !st.items.some(function (x) { return x.p.toLowerCase() === gp.exe; })) {
-        st.items.push({ p: gp.exe, n: baseName(gp.exe) }); save(); render();
+        addPaths([gp.exe]);
       }
     }).catch(function () { busy = false; });
   }
@@ -359,7 +365,7 @@
       if (r.id === 1) launch(it, $("row").querySelector('[data-pin="' + i + '"]') || document.body);
       else if (r.id === 2) fp.call("revealAbs", { target: it.p }).catch(function () {});
       else if (r.id === 3) { st.items.splice(i, 1); save(); render(); }
-      else if (r.id === 4 || r.id === 5) { var j = i + (r.id === 4 ? -1 : 1), m = st.items.splice(i, 1)[0]; st.items.splice(j, 0, m); save(); render(); }
+      else if (r.id === 4 || r.id === 5) { var j = i + (r.id === 4 ? -1 : 1), m = st.items.splice(i, 1)[0]; st.items.splice(j, 0, m); st.cfg.appOrder=[]; save(); render(); }
       else if (r.id === 6) openManager();
     }).catch(function () { busy = false; });
   }
@@ -406,25 +412,11 @@
 
   /* ---- seret berkas ke Dock ---- */
   function addPaths(paths) {
-    var added = 0;
-    paths.forEach(function (p) {
-      if (!st.items.some(function (x) { return x.p.toLowerCase() === p.toLowerCase(); })) { st.items.push({ p: p, n: nameOf(p) }); added++; }
+    return Promise.all(paths.map(function(p){return fp.call("dockPin",{target:p}).then(function(r){return {p:r.path,n:nameOf(p),target:p};}).catch(function(){return {p:p,n:nameOf(p),target:p};});})).then(function(items){
+      var added=0; items.forEach(function(it){if(!st.items.some(function(x){return x.p.toLowerCase()===it.p.toLowerCase() || (x.target||x.p).toLowerCase()===it.target.toLowerCase();})){st.items.push(it);added++;}});if(added){save();render();}
     });
-    if (added) { save(); render(); }
   }
-  function handleDropped(list) {
-    // list: [{path, desktop, dir}]. Item dari Desktop dipindahkan ke Dokumen\Featherpaper\Dock\Berkas (desktop jadi bersih).
-    var move = st.cfg.moveDesktop ? list.filter(function (x) { return x.desktop; }) : [];
-    var keep = list.filter(function (x) { return move.indexOf(x) < 0; }).map(function (x) { return x.path; });
-    if (!move.length) { addPaths(keep); return; }
-    fp.call("root").then(function (r) {
-      rootAbs = r.path;
-      return fp.call("import", { path: BERKAS, paths: move.map(function (x) { return x.path; }) }, null, 600000);
-    }).then(function (res) {
-      var moved = (res.moved || []).map(function (n) { return rootAbs + "\\Dock\\Berkas\\" + n; });
-      addPaths(keep.concat(moved));
-    }).catch(function () { addPaths(move.map(function (x) { return x.path; }).concat(keep)); });
-  }
+  function handleDropped(list) { return addPaths(list.map(function(x){return x.path;})); }
   var depth = 0;
   document.addEventListener("dragenter", function (e) { e.preventDefault(); depth++; document.body.classList.add("dropping"); });
   document.addEventListener("dragover", function (e) { e.preventDefault(); });

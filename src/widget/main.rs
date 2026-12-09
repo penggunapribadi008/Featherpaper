@@ -718,7 +718,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     #[cfg(feature = "taskbar")]
     if op == "system" && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         let cmd=req.get("cmd").and_then(|v|v.as_str()).unwrap_or("");
-        if matches!(cmd,"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
+        if matches!(cmd,"tray_list"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
             if SYSTEM_BUSY.swap(true,Ordering::AcqRel) {
                 if let Some(wv)=sender {let reply=serde_json::json!({"id":id,"ok":false,"error":"Kontrol sistem sedang bekerja. Coba lagi."});let _=wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));}
                 return;
@@ -1275,7 +1275,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = settings.SetAreDevToolsEnabled(false);
         let _ = settings.SetIsStatusBarEnabled(false);
         let _ = settings.SetIsZoomControlEnabled(false);
-        if name == "dock" { let _ = controller.SetZoomFactor(1.0); }
+        if name == "dock" {
+            let _ = controller.SetZoomFactor(1.0);
+            if let Ok(c3) = controller.cast::<ICoreWebView2Controller3>() {
+                let _ = c3.SetShouldDetectMonitorScaleChanges(true);
+            }
+        }
 
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r)?;
