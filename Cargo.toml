@@ -27,8 +27,6 @@ dock = ["widgets"]
 # Taskbar: Dock menampilkan app yang sedang terbuka dan bisa menggantikan taskbar Windows. Terpisah supaya kalau gagal
 # dikompilasi, Dock (ikon asli) tetap terbuild.
 taskbar = ["dock"]
-# Pintasan: Rak memasukkan aplikasi (.exe) sebagai pintasan .lnk, bukan memindahkan filenya.
-lnk = ["widgets"]
 
 [dependencies]
 webview2-com = { version = "0.33", optional = true }

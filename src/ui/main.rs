@@ -247,7 +247,6 @@ fn preview_dir() -> PathBuf {
 
 /// Jalankan program widget dalam mode pratinjau: ia memotret widget sungguhan ke PNG tiap 0,5 detik
 /// selama berkas `alive` di folder pratinjau terus diperbarui. Aman dipanggil berulang (satu proses per widget).
-#[allow(dead_code)]
 fn start_preview(name: &str) {
     let exe = widget_exe();
     if !exe.exists() {
@@ -342,42 +341,6 @@ fn meta_content(html: &str, key: &str) -> Option<String> {
     let rest = &tag[c..];
     let q = rest.find('"')?;
     Some(rest[..q].to_string())
-}
-
-/// Folder data sebuah widget Rak di Dokumen\Featherpaper ("rak~2" -> "Rak-2", "rak-mini" -> "RakMini").
-fn rak_data_dir(name: &str) -> Option<String> {
-    let (base, inst) = match name.split_once('~') {
-        Some((b, i)) => (b, Some(i)),
-        None => (name, None),
-    };
-    let mut d = match base {
-        "rak" => "Rak".to_string(),
-        "rak-mini" => "RakMini".to_string(),
-        _ => return None,
-    };
-    if let Some(i) = inst {
-        d.push('-');
-        d.push_str(i);
-    }
-    Some(d)
-}
-
-/// Folder data widget (sama dengan yang dipakai program widget): Dokumen\Featherpaper.
-fn widget_data_root() -> PathBuf {
-    let home = std::env::var("USERPROFILE").unwrap_or_default();
-    let docs = PathBuf::from(&home).join("Documents");
-    if !home.is_empty() && docs.exists() {
-        docs.join("Featherpaper")
-    } else {
-        PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Featherpaper").join("data")
-    }
-}
-
-/// Nama rak buatan pengguna (ditulis oleh widget Rak ke `.label.txt`). Kosong = pakai nama bawaan.
-fn read_rak_label(name: &str) -> String {
-    let Some(dir) = rak_data_dir(name) else { return String::new() };
-    let t = std::fs::read_to_string(widget_data_root().join(dir).join(".label.txt")).unwrap_or_default();
-    t.lines().next().unwrap_or("").trim().chars().take(40).collect()
 }
 
 #[derive(Clone)]
@@ -1708,11 +1671,6 @@ struct App {
     /// Pratinjau langsung: kapan terakhir berkas `alive` ditulis, kapan terakhir PNG dicek, dan waktu ubah tiap PNG.
     preview_beat: Instant,
     preview_check: Instant,
-    /// Tombol + (FAB) di halaman Widget: menu Tambah Rak / Rak mini terbuka.
-    fab_open: bool,
-    /// Nama rak yang diberikan pengguna (dibaca dari folder data Rak), per nama widget.
-    widget_labels: HashMap<String, String>,
-    labels_check: Instant,
     closed_check: Instant,
     preview_stamp: HashMap<String, std::time::SystemTime>,
     previews_spawned: bool,
@@ -1844,9 +1802,6 @@ impl App {
             widgets_scanned: false,
             preview_beat: Instant::now() - Duration::from_secs(10),
             preview_check: Instant::now() - Duration::from_secs(10),
-            fab_open: false,
-            widget_labels: HashMap::new(),
-            labels_check: Instant::now() - Duration::from_secs(10),
             closed_check: Instant::now() - Duration::from_secs(10),
             preview_stamp: HashMap::new(),
             previews_spawned: false,
@@ -2759,7 +2714,6 @@ impl App {
     }
 
     /// Pratinjau langsung: jaga proses pratinjau tetap hidup dan muat PNG terbarunya jadi tekstur kartu.
-    #[allow(dead_code)]
     fn refresh_previews(&mut self, ctx: &egui::Context) {
         let dir = preview_dir();
         let _ = std::fs::create_dir_all(&dir);
@@ -2876,17 +2830,8 @@ impl App {
         if !self.widgets_scanned {
             self.rescan_widgets();
         }
-        // Nama rak (yang bisa diganti pengguna di widget-nya) dibaca ulang tiap detik supaya daftar ini selalu sama.
-        if self.labels_check.elapsed() >= Duration::from_millis(1000) {
-            self.labels_check = Instant::now();
-            let names: Vec<String> = self.widgets.iter().map(|w| w.name.clone()).collect();
-            for n in names {
-                let l = read_rak_label(&n);
-                self.widget_labels.insert(n, l);
-            }
-        }
-        ui.ctx().request_repaint_after(Duration::from_millis(1000));
-        self.page_header(ui, Ic::Grid, "Widget", "Pasang widget ke desktop. Mau Rak atau Rak mini baru? Pakai tombol + di kanan bawah.", false);
+        self.refresh_previews(&ui.ctx().clone());
+        self.page_header(ui, Ic::Grid, "Widget", "Pasang widget ke desktop. Pratinjau di kartu tampil langsung dari widget aslinya.", false);
         ui.add_space(6.0);
 
         let p = ui.painter().clone();
@@ -2924,25 +2869,26 @@ impl App {
 
         let items = self.widgets.clone();
         let on: Vec<bool> = items.iter().map(|w| widget_is_on(&self.cfg, &w.name)).collect();
-        let labels = self.widget_labels.clone();
         let mut toggle: Option<(String, bool)> = None;
         let mut remove: Option<String> = None;
         let mut add_inst: Option<String> = None;
         let mut remove_inst: Option<String> = None;
-        let can_rak = self.widgets.iter().any(|w| w.name == "rak" && w.multi);
-        let can_mini = self.widgets.iter().any(|w| w.name == "rak-mini" && w.multi);
+        let thumbs = &self.widget_thumbs;
         let ptr = ui.input(|i| i.pointer.hover_pos());
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let avail_w = ui.available_width() - 4.0;
-            let gap = 16.0;
-            // Kotak-kotak: 5 kolom di jendela lebar, 4 kolom di jendela sempit. Tanpa pratinjau.
+            let gap = 22.0;
+            // Galeri widget: 5 kolom di jendela lebar, 4 kolom di jendela sempit.
             let cols: usize = if avail_w >= 900.0 { 5 } else { 4 };
             let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-            let pad = 14.0;
-            let card_h = 132.0;
+            let pad = 10.0;
+            let img_w = card_w - pad * 2.0;
+            let img_h = (img_w * 0.75).round();
+            let info_h = 96.0;
+            let card_h = pad + img_h + info_h;
             let rows = (items.len() + cols - 1) / cols;
-            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 90.0), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(avail_w, rows as f32 * (card_h + gap) + 40.0), Sense::hover());
             let p = ui.painter().clone();
             let rad = 14.0;
 
@@ -2965,102 +2911,77 @@ impl App {
                 };
                 p.rect_stroke(rect, rad, border);
 
-                // Kotak ikon + nama. Nama rak = nama yang diberikan pengguna di widget-nya (kalau ada).
-                let chip = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(40.0, 40.0));
-                p.rect_filled(chip, 12.0, if on[k] { a(CORAL, 46) } else { CHIP });
-                draw_icon(&p, chip.center(), 22.0, Ic::Grid, if on[k] { CORAL } else { SUBTLE });
-                let shown = labels.get(&w.name).filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| w.title.clone());
-                let kind = match w.base.as_str() {
-                    "rak" => "Rak",
-                    "rak-mini" => "Rak mini",
-                    _ if w.user => "Buatan pengguna",
-                    _ => "Bawaan",
-                };
-                let tx = chip.right() + 12.0;
-                let name_w = rect.right() - pad - tx;
-                let title = fit_text(&p, &shown, fb(14.5), name_w);
-                p.text(pos2(tx, chip.top() + 1.0), Align2::LEFT_TOP, title, fb(14.5), TEXT);
-                p.text(pos2(tx, chip.top() + 22.0), Align2::LEFT_TOP, kind, f(11.5), SUBTLE);
+                // Preview (gambar statis); tanpa gambar = placeholder.
+                let img = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(img_w, img_h));
+                p.rect_filled(img, 10.0, CHIP);
+                if let Some((tex, tw, th)) = thumbs.get(&w.base) {
+                    let sc = (img.width() / *tw).min(img.height() / *th);
+                    let dr = Rect::from_center_size(img.center(), vec2(*tw * sc, *th * sc));
+                    p.image(tex.id(), dr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    // Penanda bahwa gambar ini langsung dari widget yang sedang berjalan.
+                    let badge = Rect::from_min_size(img.min + vec2(8.0, 8.0), vec2(72.0, 20.0));
+                    p.rect_filled(badge, 10.0, a(Color32::BLACK, 120));
+                    p.circle_filled(badge.left_center() + vec2(11.0, 0.0), 3.5, CORAL);
+                    p.text(pos2(badge.left() + 21.0, badge.center().y), Align2::LEFT_CENTER, "Langsung", f(11.0), Color32::WHITE);
+                } else {
+                    draw_icon(&p, img.center() - vec2(0.0, 10.0), 30.0, Ic::Grid, SUBTLE);
+                    let msg = if widget_exe().exists() { "Memuat pratinjau..." } else { "Tanpa pratinjau" };
+                    p.text(img.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, msg, f(12.0), SUBTLE);
+                }
 
-                let dy = chip.bottom() + 10.0;
-                let max_w = card_w - pad * 2.0;
+                // Judul dan deskripsi.
+                let tx = rect.left() + pad + 2.0;
+                let max_w = card_w - pad * 2.0 - 4.0;
+                let ty = img.bottom() + 12.0;
+                let title = fit_text(&p, &w.title, fb(14.5), max_w);
+                p.text(pos2(tx, ty), Align2::LEFT_TOP, title, fb(14.5), TEXT);
                 let desc = fit_text(&p, &w.desc, f(12.0), max_w);
-                p.text(pos2(rect.left() + pad, dy), Align2::LEFT_TOP, desc, f(12.0), MUTED);
+                p.text(pos2(tx, ty + 22.0), Align2::LEFT_TOP, desc, f(12.0), MUTED);
                 if !w.desc.is_empty() {
-                    let tip_r = Rect::from_min_size(pos2(rect.left(), chip.top()), vec2(card_w, 70.0));
+                    let tip_r = Rect::from_min_size(pos2(rect.left(), ty), vec2(card_w, 40.0));
                     let tip = ui.interact(tip_r, Id::new(("wg_tip", w.name.as_str())), Sense::hover());
                     tip.on_hover_text(w.desc.clone());
                 }
 
-                // Baris bawah: hapus di kiri (rak tambahan / widget buatan pengguna), saklar di kanan.
-                let cy = rect.bottom() - 22.0;
+                // Baris bawah: label/hapus di kiri, saklar di kanan.
+                let cy = rect.bottom() - 26.0;
                 let tr = Rect::from_center_size(pos2(rect.right() - pad - 23.0, cy), vec2(46.0, 26.0));
                 let mut v = on[k];
                 if toggle_at(ui, tr, Id::new(("wg_toggle", w.name.as_str())), &mut v) {
                     toggle = Some((w.name.clone(), v));
                 }
-                if w.inst || w.user {
-                    let hr = Rect::from_min_size(pos2(rect.left() + pad - 4.0, cy - 12.0), vec2(80.0, 24.0));
+                if w.inst {
+                    let hr = Rect::from_min_size(pos2(tx - 4.0, cy - 12.0), vec2(96.0, 24.0));
+                    let hresp = ui.interact(hr, Id::new(("wg_del_inst", w.name.as_str())), Sense::click());
+                    hand(ui, &hresp);
+                    let col = if hresp.hovered() { DANGER } else { MUTED };
+                    p.text(hr.center(), Align2::CENTER_CENTER, "Hapus salinan", f(12.5), col);
+                    if hresp.clicked() {
+                        remove_inst = Some(w.name.clone());
+                    }
+                } else if w.user {
+                    let hr = Rect::from_min_size(pos2(tx - 4.0, cy - 12.0), vec2(60.0, 24.0));
                     let hresp = ui.interact(hr, Id::new(("wg_del", w.name.as_str())), Sense::click());
                     hand(ui, &hresp);
                     let col = if hresp.hovered() { DANGER } else { MUTED };
-                    p.text(hr.center(), Align2::CENTER_CENTER, if w.inst { "Hapus rak" } else { "Hapus" }, f(12.5), col);
+                    p.text(hr.center(), Align2::CENTER_CENTER, "Hapus", f(12.5), col);
                     if hresp.clicked() {
-                        if w.inst {
-                            remove_inst = Some(w.name.clone());
-                        } else {
-                            remove = Some(w.name.clone());
-                        }
+                        remove = Some(w.name.clone());
                     }
+                } else if w.multi {
+                    let hr = Rect::from_min_size(pos2(tx - 4.0, cy - 12.0), vec2(84.0, 24.0));
+                    let hresp = ui.interact(hr, Id::new(("wg_add_inst", w.name.as_str())), Sense::click());
+                    hand(ui, &hresp);
+                    let col = if hresp.hovered() { CORAL } else { MUTED };
+                    p.text(hr.center(), Align2::CENTER_CENTER, "+ Salinan", f(12.5), col);
+                    if hresp.clicked() {
+                        add_inst = Some(w.name.clone());
+                    }
+                } else {
+                    p.text(pos2(tx, cy), Align2::LEFT_CENTER, "Bawaan", f(12.0), SUBTLE);
                 }
             }
         });
-
-        // Tombol + di kanan bawah: tambah Rak atau Rak mini baru (bukan salinan; datanya terpisah dan kosong).
-        let mut fab_open = self.fab_open;
-        if can_rak || can_mini {
-            egui::Area::new(Id::new("wg_fab"))
-                .order(egui::Order::Foreground)
-                .anchor(Align2::RIGHT_BOTTOM, vec2(-28.0, -28.0))
-                .show(ui.ctx(), |ui| {
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                        if fab_open {
-                            for (label, base, ok) in [("Rak mini", "rak-mini", can_mini), ("Rak", "rak", can_rak)] {
-                                if !ok {
-                                    continue;
-                                }
-                                let (r, resp) = ui.allocate_exact_size(vec2(150.0, 40.0), Sense::click());
-                                hand(ui, &resp);
-                                let pp = ui.painter();
-                                for (g, al) in [(5.0_f32, 8_u8), (2.0, 14)] {
-                                    pp.rect_filled(r.expand(g).translate(vec2(0.0, 2.0)), 20.0 + g, a(TEXT, al));
-                                }
-                                pp.rect_filled(r, 20.0, if resp.hovered() { CHIP } else { CARD });
-                                pp.rect_stroke(r, 20.0, Stroke::new(1.0_f32, RULE));
-                                pp.text(r.center(), Align2::CENTER_CENTER, format!("Tambah {label}"), f(13.5), TEXT);
-                                if resp.clicked() {
-                                    add_inst = Some(base.to_string());
-                                    fab_open = false;
-                                }
-                                ui.add_space(8.0);
-                            }
-                        }
-                        let (r, resp) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::click());
-                        hand(ui, &resp);
-                        let pp = ui.painter();
-                        for (g, al) in [(8.0_f32, 8_u8), (4.0, 14), (1.5, 22)] {
-                            pp.circle_filled(r.center() + vec2(0.0, 3.0), 28.0 + g, a(TEXT, al));
-                        }
-                        pp.circle_filled(r.center(), 28.0, if resp.hovered() { BLUSH } else { CORAL });
-                        draw_icon(pp, r.center(), 26.0, Ic::Plus, ON_ACCENT);
-                        resp.clone().on_hover_text("Tambah Rak atau Rak mini");
-                        if resp.clicked() {
-                            fab_open = !fab_open;
-                        }
-                    });
-                });
-        }
-        self.fab_open = fab_open;
 
         if let Some((name, turn_on)) = toggle {
             if turn_on {

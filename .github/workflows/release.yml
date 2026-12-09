@@ -57,25 +57,27 @@ jobs:
               echo "::error::${line//%/%25}"
             done
           }
-          # Urutan percobaan (fitur yang gagal dibuang satu per satu supaya yang lain tetap terpasang):
-          #   1) widgets,dock,taskbar,lnk   2) widgets,dock,lnk   3) widgets,dock   4) widgets
-          try_build() {  # $1 = daftar fitur
-            cargo build --release --features "$1" --bin featherpaper-widget --message-format short 2> widget-build.log
-            return $?
-          }
-          code=1
-          for feats in "widgets,dock,taskbar,lnk" "widgets,dock,lnk" "widgets,dock" "widgets"; do
-            echo "Build widget: fitur $feats"
-            try_build "$feats"
+          # Percobaan 1: widget + Dock + Taskbar (app terbuka, ganti taskbar). Kalau gagal, percobaan 2 tanpa Taskbar
+          # (Dock tetap ada), lalu percobaan 3 tanpa Dock supaya widget lain tetap terpasang.
+          cargo build --release --features widgets,dock,taskbar --bin featherpaper-widget --message-format short 2> widget-build.log
+          code=$?
+          if [ $code -ne 0 ]; then
+            cp widget-build.log widget-build-taskbar.log
+            echo "::warning::Build widget dengan fitur Taskbar gagal; mencoba hanya Dock."
+            summarize "dengan Taskbar" widget-build-taskbar.log
+            cargo build --release --features widgets,dock --bin featherpaper-widget --message-format short 2> widget-build.log
             code=$?
-            if [ $code -eq 0 ]; then
-              echo "Build widget berhasil dengan fitur: $feats"
-              break
-            fi
-            cp widget-build.log "widget-build-fail.log"
-            echo "::warning::Build widget dengan fitur $feats gagal; mencoba kombinasi berikutnya."
-            summarize "fitur $feats" widget-build-fail.log
-          done
+          fi
+          if [ $code -ne 0 ]; then
+            cp widget-build.log widget-build-dock.log
+            echo "::warning::Build widget dengan fitur Dock gagal; mencoba tanpa Dock."
+            summarize "dengan Dock" widget-build-dock.log
+            cargo build --release --features widgets --bin featherpaper-widget --message-format short 2> widget-build.log
+            code=$?
+          fi
+          if [ $code -ne 0 ]; then
+            summarize "tanpa Dock" widget-build.log
+          fi
           exit $code
 
       - name: Download mpv (build Windows x64 terbaru)

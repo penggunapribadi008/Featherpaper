@@ -188,15 +188,6 @@ fn text_arg<'a>(req: &'a Value, key: &str) -> &'a str {
 }
 
 /// Pindahkan banyak sumber ke folder `dir` (di dalam root).
-#[cfg(feature = "lnk")]
-fn make_shortcut(target: &Path, dst: &Path) -> Result<(), String> {
-    crate::lnk::create(target, dst)
-}
-#[cfg(not(feature = "lnk"))]
-fn make_shortcut(_target: &Path, _dst: &Path) -> Result<(), String> {
-    Err("fitur pintasan tidak ikut terbuild".into())
-}
-
 fn do_import(root: &Path, dir: &Path, sources: &[String]) -> Value {
     let _ = std::fs::create_dir_all(dir);
     let mut moved: Vec<String> = Vec::new();
@@ -204,16 +195,6 @@ fn do_import(root: &Path, dir: &Path, sources: &[String]) -> Value {
     for s in sources {
         let src = PathBuf::from(s);
         let label = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| s.clone());
-        // Aplikasi (.exe) dimasukkan sebagai PINTASAN: file aslinya tetap di tempatnya (boleh juga dari Program Files).
-        // Kalau pintasan tidak bisa dibuat, jatuh kembali ke cara lama (memindahkan).
-        if src.is_file() && src.extension().map_or(false, |e| e.eq_ignore_ascii_case("exe")) {
-            let stem = src.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| label.clone());
-            let dst = unique_path(dir, OsStr::new(&format!("{stem}.lnk")));
-            if make_shortcut(&src, &dst).is_ok() {
-                moved.push(dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(label));
-                continue;
-            }
-        }
         if !src_allowed(root, &src) {
             failed.push(json!({ "name": label, "error": "tidak boleh dipindahkan" }));
             continue;
