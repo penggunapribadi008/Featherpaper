@@ -207,7 +207,11 @@
     box.style.display = boards.length > 1 ? "" : "none";        // satu papan saja: tab disembunyikan
     boards.forEach(function (b) {
       var btn = el("button", b === cfg.board ? "on" : "", esc(b));
-      btn.onclick = function () { cfg.board = b; saveCfg(); loadItems(); renderBoards(); };
+      btn.onclick = function () {
+        if(cfg.board === b) return;
+        cfg.board = b; saveCfg(); renderBoards();
+        loadItems().then(function(){if(cfg.board === b)animate($("body"),true,180);});
+      };
       box.appendChild(btn);
     });
   }
@@ -284,10 +288,12 @@
 
   function loadItems() {
     if (!cfg.board) return Promise.resolve();
+    var board = cfg.board;
     return Promise.all([
       fp.call("list", { path: boardPath() }),
       fp.call("read", { path: boardPath() + "/.order.json" }).catch(function () { return { text: null }; })
     ]).then(function (r) {
+      if (board !== cfg.board) return;
       items = r[0].entries || [];
       try { order = JSON.parse(r[1].text || "[]"); } catch (e) { order = []; }
       sortItems(); render();
@@ -309,35 +315,57 @@
 
   /* ---- mode ringkas: tile persegi, klik untuk membuka ---- */
   function resizeTile() { var s = tileSize(); return fp.call("resize", { w: s, h: s, place: "collapse" }).catch(function () {}); }
-  // Buka/tutup rak: tanpa animasi dan tanpa kedip. Isi disembunyikan (kelas swap) selama jendela berubah ukuran,
-  // lalu ditampilkan lagi setelah ukuran baru benar-benar terpasang. Urutan: ubah ukuran dulu, baru ganti isi.
-  var swapT = null;
-  function swapOn() { clearTimeout(swapT); $("wrap").classList.add("snap", "swap"); }
-  function swapOff() {
-    clearTimeout(swapT);
-    swapT = setTimeout(function () {
-      var w = $("wrap"); w.classList.remove("swap");
-      swapT = setTimeout(function () { w.classList.remove("snap"); }, 150);
-    }, 90);
+  var motionCfg = {}, changingSize = false, collapsePending = false;
+  function readMotion() {
+    return fp.call("read", {path:"Dock/dock.json"}).then(function(result) {
+      motionCfg = JSON.parse(result.text || "{}").cfg || {};
+    }).catch(function(){});
   }
-  function noop() {}
-  function expand() {
-    if (MODE !== "mini" || !collapsed) return;
-    collapsed = false; swapOn();
-    var w = WINS[cfg.win] || WINS.s;
-    fp.call("resize", { w: w[0], h: w[1], place: "expand" }).catch(noop).then(function () {
-      fp.call("blur", { on: true }).catch(noop);                            // kaca kembali saat rak terbuka
-      $("wrap").classList.remove("collapsed");
-      return loadItems();
-    }).then(swapOff, swapOff);
+  function animate(element, entering, normal) {
+    var duration = fpMotion.scaled(motionCfg, normal);
+    if (!duration || !element.animate) return Promise.resolve();
+    var visible = {opacity:1, transform:"none"};
+    var hidden = {opacity:0, transform:"translateY(4px) scale(.985)"};
+    return element.animate(entering?[hidden,visible]:[visible,hidden],
+      {duration:duration, easing:"cubic-bezier(.22,1,.36,1)"}).finished.catch(function(){});
   }
-  function collapse() {
-    if (MODE !== "mini" || collapsed) return;
-    collapsed = true; swapOn(); hideCtx(); draft = null; $("panel").classList.remove("show");
-    $("wrap").classList.add("collapsed");
-    fp.call("blur", { on: false }).catch(noop);                             // tile kecil tanpa efek kaca
-    resizeTile().then(function () { renderTile(); swapOff(); }, swapOff);   // tile kembali ke tempatnya (atau tempat baru kalau rak digeser)
+  function switchMini(open) {
+    if (MODE !== "mini") return;
+    if (changingSize) {
+      if (!open) collapsePending = true;
+      return;
+    }
+    if (collapsed === !open) return;
+    var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s;
+    changingSize = true;
+    wrap.style.pointerEvents = "none";
+    animate(wrap, false, 110).then(function() {
+      wrap.classList.add("swap");
+      collapsed = !open;
+      hideCtx();
+      if (!open) {
+        draft = null;
+        $("panel").classList.remove("show");
+      }
+      var frame = open ? fp.call("resize", {w:size[0],h:size[1],place:"expand"}) : resizeTile();
+      return Promise.all([frame,fp.call("blur",{on:open})]).catch(function(){});
+    }).then(function() {
+      wrap.classList.toggle("collapsed", !open);
+      if (open) loadItems();
+      else renderTile();
+      wrap.classList.remove("swap");
+      return animate(wrap,true,180);
+    }).finally(function() {
+      changingSize = false;
+      wrap.style.pointerEvents = "";
+      if (collapsePending) {
+        collapsePending = false;
+        collapse();
+      }
+    });
   }
+  function expand() { switchMini(true); }
+  function collapse() { switchMini(false); }
   if (MODE === "mini") {
     $("wrap").classList.add("collapsed");
     var down = null;
@@ -349,7 +377,7 @@
     document.addEventListener("mouseup", function () { var d = down; down = null; if (d && !d.moved && collapsed) expand(); });
     $("collapse").onclick = collapse;
     // Menutup segera saat fokus hilang (tanpa jeda tambahan).
-    window.addEventListener("blur", function () { if (!collapsed && cfg.autoClose && !busy) collapse(); });
+    window.addEventListener("blur", function () { if ((!collapsed || changingSize) && cfg.autoClose && !busy) collapse(); });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !busy && !$("modal").classList.contains("show")) collapse(); });
     $("tile").addEventListener("contextmenu", function (e) {
       e.preventDefault();
@@ -574,8 +602,15 @@
   function openPanel() {
     if (cfg.locked) return;
     draft = clone(cfg); buildPanel(); $("panel").classList.add("show"); render();
+    animate($("panel"),true,180);
   }
-  function closePanel() { $("panel").classList.remove("show"); draft = null; render(); }
+  function closePanel() {
+    var panel = $("panel"), closing = draft;
+    animate(panel,false,110).then(function(){
+      if (draft !== closing) return;
+      panel.classList.remove("show"); draft = null; render();
+    });
+  }
   function applyDraft() {
     if (!draft) return;
     var boardChanged = draft.board !== cfg.board;
@@ -596,11 +631,24 @@
   lastLabel = cfg.label; syncLabel();                  // nama rak yang sudah ada ikut terbaca oleh aplikasi
   document.body.classList.toggle("locked", !!cfg.locked);
   fp.bind();
+  $("close").onclick = function() {
+    this.disabled = true;
+    animate($("wrap"),false,130).then(function(){fp.post("close");});
+  };
   fp.setTint(cfg.tint == null ? fp.defaultTint : cfg.tint);
   if (!fp.hasHost) {
     $("body").innerHTML = '<div class="empty"><b>Rak berjalan lewat Featherpaper</b>Nyalakan widget ini dari tab Widget di aplikasi.</div>';
   } else {
-    if (MODE === "mini") { fp.call("blur", { on: false }).catch(function () {}); resizeTile().then(function () { renderTile(); }); } else applyWin();
+    readMotion().then(function(){
+      if (MODE === "mini") {
+        fp.call("blur",{on:false}).catch(function(){});
+        resizeTile().then(function(){renderTile();animate($("wrap"),true,180);});
+      } else {
+        applyWin();
+        animate($("wrap"),true,210);
+      }
+    });
+    if (!fp.preview) setInterval(readMotion,5000);
     fp.call("root").then(function (r) { rootAbs = r.path || ""; renderTile(); }).catch(function () {});
     loadBoards().catch(function (e) { toast("Gagal memuat: " + e.message, 8000); });
   }

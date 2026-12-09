@@ -2,7 +2,7 @@
 //! Hanya dikompilasi dengan fitur `dock`; kalau gagal dikompilasi, widget lain tetap terbuild tanpa Dock.
 
 use std::path::Path;
-use windows::core::HSTRING;
+use windows::core::{HSTRING, Interface};
 use windows::Win32::Foundation::{HWND, SIZE};
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -14,9 +14,13 @@ use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingN
 /// Ambil ikon `path` ukuran sekitar `size` piksel dan simpan sebagai PNG di `out`.
 pub fn save_icon_png(path: &Path, size: u32, out: &Path) -> Result<(), String> {
     unsafe {
-        let wide = HSTRING::from(path.to_string_lossy().as_ref());
-        let factory: IShellItemImageFactory =
-            SHCreateItemFromParsingName(&wide, None::<&IBindCtx>).map_err(|e| format!("shell: {e}"))?;
+        let target = path.to_string_lossy();
+        let factory: IShellItemImageFactory = if crate::bridge::is_shell_app(&target) {
+            crate::bridge::shell_app(&target)?.cast().map_err(|e| format!("shell: {e}"))?
+        } else {
+            SHCreateItemFromParsingName(&HSTRING::from(target.as_ref()), None::<&IBindCtx>)
+                .map_err(|e| format!("shell: {e}"))?
+        };
         let hbmp = factory
             .GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
             .map_err(|e| format!("ikon: {e}"))?;

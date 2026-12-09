@@ -13,17 +13,23 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
-use windows::core::{Interface, PCWSTR, PWSTR};
+use windows::core::{w, Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES,
+    DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE, DWMWA_CLOAKED,
+};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
 use windows::Win32::UI::Shell::{IShellLinkW, SHAppBarMessage, ShellLink, APPBARDATA};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow, PROPERTYKEY};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Jendela terakhir yang aktif selain Dock sendiri (saat Dock diklik, Dock yang jadi foreground).
@@ -65,30 +71,46 @@ unsafe fn title_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&t[..n.max(0) as usize])
 }
 
-/// Jalur .exe dari proses pemilik jendela (huruf kecil). Kosong kalau tidak bisa dibaca.
-unsafe fn exe_of(hwnd: HWND) -> String {
+unsafe fn window_app_id(hwnd: HWND) -> Option<String> {
+    const KEY: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid: 5,
+    };
+    let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+    let value = store.GetValue(&KEY).ok()?;
+    let text = value.to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Jalur proses dan identitas paket yang dipakai untuk mengelompokkan jendela.
+unsafe fn process_app(hwnd: HWND) -> (String, Option<String>) {
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     if pid == 0 {
-        return String::new();
+        return (String::new(), None);
     }
     let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-        return String::new();
+        return (String::new(), None);
     };
     let mut buf = [0u16; 1024];
     let mut len: u32 = buf.len() as u32;
     let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+    let exe = if ok { String::from_utf16_lossy(&buf[..len as usize]).to_lowercase() } else { String::new() };
+    len = buf.len() as u32;
+    let app = if GetApplicationUserModelId(h, &mut len, PWSTR(buf.as_mut_ptr())) == ERROR_SUCCESS && len > 1 {
+        Some(String::from_utf16_lossy(&buf[..len as usize - 1]))
+    } else {
+        None
+    };
     let _ = CloseHandle(h);
-    if !ok {
-        return String::new();
-    }
-    String::from_utf16_lossy(&buf[..len as usize]).to_lowercase()
+    (exe, app)
 }
 
 struct RawWin {
     h: isize,
     title: String,
     exe: String,
+    app: Option<String>,
     min: bool,
 }
 
@@ -128,7 +150,9 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if title.trim().is_empty() {
         return TRUE;
     }
-    out.push(RawWin { h: hwnd.0 as isize, title, exe: exe_of(hwnd), min: IsIconic(hwnd).as_bool() });
+    let (exe, package) = process_app(hwnd);
+    let app = window_app_id(hwnd).or(package).map(|id| format!("{}\\{}", crate::bridge::APPS_FOLDER, id.to_lowercase()));
+    out.push(RawWin { h: hwnd.0 as isize, title, exe, app, min: IsIconic(hwnd).as_bool() });
     TRUE
 }
 
@@ -166,7 +190,7 @@ unsafe fn pin_exe(path: &str) -> String {
         }
     }
     let low = norm(path);
-    let exe = if low.ends_with(".exe") {
+    let exe = if low.starts_with(crate::bridge::APPS_FOLDER) || low.ends_with(".exe") {
         low
     } else if low.ends_with(".lnk") {
         lnk_target(path)
@@ -199,8 +223,10 @@ unsafe fn winlist(req: &Value) -> Result<Value, String> {
     let wins: Vec<Value> = raw
         .iter()
         .map(|w| {
-            let pin = if w.exe.is_empty() { -1 } else { pins.iter().position(|p| !p.is_empty() && *p == w.exe).map_or(-1, |i| i as i64) };
-            json!({ "h": w.h as i64, "t": w.title, "e": w.exe, "m": w.min, "a": w.h == last && !w.min, "pin": pin })
+            let pin = w.app.as_ref().and_then(|app| pins.iter().position(|p| p == app))
+                .or_else(|| pins.iter().position(|p| !p.is_empty() && *p == w.exe))
+                .map_or(-1, |i| i as i64);
+            json!({ "h": w.h as i64, "t": w.title, "e": w.exe, "app": w.app, "m": w.min, "a": w.h == last && !w.min, "pin": pin })
         })
         .collect();
     Ok(json!({ "wins": wins }))
@@ -232,6 +258,63 @@ unsafe fn winclose(req: &Value) -> Result<Value, String> {
     if !IsWindow(hwnd).as_bool() { return Err("jendela sudah tertutup".into()); }
     PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e|e.to_string())?;
     Ok(json!({}))
+}
+
+thread_local! {
+    static WINDOW_PREVIEWS: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+unsafe fn clear_previews() {
+    WINDOW_PREVIEWS.with(|entries| {
+        for thumbnail in entries.borrow_mut().drain(..) {
+            let _ = DwmUnregisterThumbnail(thumbnail);
+        }
+    });
+}
+
+unsafe fn window_previews(dock: HWND, req: &Value) -> Result<Value, String> {
+    clear_previews();
+    let Some(cards) = req.get("cards").and_then(Value::as_array) else { return Ok(json!({})) };
+    let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(dock).max(96) as f64 / 96.0;
+    let mut client = RECT::default();
+    GetClientRect(dock, &mut client).map_err(|e| e.to_string())?;
+    let mut shown = Vec::new();
+    for card in cards.iter().take(32) {
+        let Some(id) = card.get("h").and_then(Value::as_i64) else { continue };
+        let source = hwnd_from(id);
+        if source == dock || !IsWindow(source).as_bool() { continue; }
+        let px = |key: &str, limit: i32| {
+            ((card[key].as_f64().unwrap_or_default() * scale).round() as i32).clamp(0, limit)
+        };
+        let left = px("left", client.right);
+        let top = px("top", client.bottom);
+        let width = px("right", client.right) - left;
+        let height = px("bottom", client.bottom) - top;
+        if width < 16 || height < 16 { continue; }
+        let Ok(thumbnail) = DwmRegisterThumbnail(dock, source) else { continue };
+        let result = DwmQueryThumbnailSourceSize(thumbnail).and_then(|size| {
+            let ratio = (width as f64 / size.cx.max(1) as f64).min(height as f64 / size.cy.max(1) as f64);
+            let w = (size.cx as f64 * ratio).round() as i32;
+            let h = (size.cy as f64 * ratio).round() as i32;
+            let x = left + (width - w) / 2;
+            let y = top + (height - h) / 2;
+            let properties = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                rcDestination: RECT { left: x, top: y, right: x + w, bottom: y + h },
+                opacity: 255,
+                fVisible: TRUE,
+                ..Default::default()
+            };
+            DwmUpdateThumbnailProperties(thumbnail, &properties)
+        });
+        if result.is_ok() {
+            WINDOW_PREVIEWS.with(|entries| entries.borrow_mut().push(thumbnail));
+            shown.push(id);
+        } else {
+            let _ = DwmUnregisterThumbnail(thumbnail);
+        }
+    }
+    Ok(json!({ "shown": shown }))
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +439,16 @@ pub unsafe fn tick(hwnd: HWND) {
         crate::post_dock_event("dock-shell-changed");return;
     }
     let trays=tray_windows();
+    if FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
+        .is_ok_and(|window| IsWindowVisible(window).as_bool())
+    {
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    if trays.iter().any(|window| {
+        let requested = GetPropW(*window, w!("FeatherpaperOpeningTray")).0 as u64;
+        requested > 0 && (requested..requested.saturating_add(10)).contains(&now)
+    }) { return; }
     // Explorer can recreate a secondary taskbar or show it after a settings change.
     if trays.iter().any(|w|IsWindowVisible(*w).as_bool()) {
         if hide_taskbar().is_ok() {refresh_reserve(hwnd);}
@@ -379,7 +472,33 @@ fn system_spawn(exe: &str,args: &[&str]) -> Result<Value,String> {
 pub fn system_action(req: &Value) -> Result<Value,String> {
     let cmd=req.get("cmd").and_then(Value::as_str).unwrap_or("");
     match cmd {
-        "tray_list" => { let out=powershell(include_str!("dock_tray.ps1"))?; return serde_json::from_str(&out).map_err(|e|format!("Respons tray tidak valid: {}",e)); },
+        "tray_list" => {
+            let build = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+                .and_then(|key| key.get_value::<String, _>("CurrentBuildNumber"))
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            let script = if build >= 22621 {
+                include_str!("dock_tray_open.ps1")
+            } else {
+                include_str!("dock_tray.ps1")
+            };
+            let out = powershell(script)?;
+            return serde_json::from_str(&out).map_err(|e| format!("Respons tray tidak valid: {e}"));
+        }
+        "tray_click" => {
+            let key = req["key"].as_str().unwrap_or("");
+            if key.len() > 34 || key.split(':').count() != 3
+                || !key.split(':').all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_hexdigit()))
+            {
+                return Err("Ikon tray tidak valid".into());
+            }
+            let right = if req["right"].as_bool().unwrap_or(false) { "$true" } else { "$false" };
+            let script = format!("$trayKey='{key}'; $trayRight={right};\n{}", include_str!("dock_tray.ps1"));
+            powershell(&script)?;
+            return Ok(json!({}));
+        }
         "lock" => return system_spawn("rundll32.exe", &["user32.dll,LockWorkStation"]),
         "signout" => return system_spawn("shutdown.exe", &["/l"]),
         "restart" => return system_spawn("shutdown.exe", &["/r","/t","0"]),
@@ -450,6 +569,7 @@ pub fn system_action(req: &Value) -> Result<Value,String> {
 
 /// Dipanggil saat jendela Dock ditutup: lepas AppBar dan kembalikan taskbar asli.
 pub unsafe fn cleanup(hwnd: HWND) {
+    clear_previews();
     reserve(hwnd, false, 0);
     if HIDDEN_BY_US.load(Ordering::Relaxed) {
         restore_taskbar();
@@ -462,6 +582,7 @@ pub unsafe fn call(hwnd: HWND, req: &Value) -> Result<Value, String> {
         "system" => system_action(req),
         "winact" => winact(req),
         "winclose" => winclose(req),
+        "winpreview" => window_previews(hwnd, req),
         "startmenu" => {
             // Tombol Windows ditekan lalu dilepas: membuka Menu Start asli.
             keybd_event(0x5B, 0, KEYBD_EVENT_FLAGS(0), 0);

@@ -13,6 +13,7 @@
 <title>Dock</title>
 <link rel="stylesheet" href="fp-glass.css">
 <link rel="stylesheet" href="dock.css">
+<link rel="stylesheet" href="dock-palette.css">
 <link rel="stylesheet" href="dock-master.css">
 </head>
 <body>
@@ -20,6 +21,7 @@
 <div id="edge" aria-hidden="true"></div><div class="wrap" id="wrap"><div id="glass" aria-hidden="true"></div><div id="left" class="dock-left"></div><button class="dock-overflow" id="scrollPrev" title="Geser aplikasi ke kiri" aria-label="Geser aplikasi ke kiri" hidden>‹</button><div class="lane" id="row"></div><button class="dock-overflow" id="scrollNext" title="Geser aplikasi ke kanan" aria-label="Geser aplikasi ke kanan" hidden>›</button><div id="right" class="dock-right"></div></div><div id="notice" role="status" hidden></div>
 
 <script src="fp-glass.js"></script>
+<script src="fp-motion.js"></script>
 <script>
 (function () {
   "use strict";
@@ -42,8 +44,9 @@
     if(on){document.body.classList.add("liquid-hidden");settleTimer=setTimeout(function(){if(hiddenDock){stripOnly=true;layout();}},REDUCED?0:animationDuration());}
     else {stripOnly=false;layout().then(function(){if(!hiddenDock){document.body.classList.remove("liquid-hidden");if(!pointerInside)scheduleHide();}});}
   }
-  function animationDuration(){return clamp(Number(st.cfg.animationDuration)||900,200,1500);}
+  function animationDuration(){return fpMotion.duration(st.cfg);}
   var REDUCED = false, closingPanel=null, panelCloseTimer=0;
+  function panelDuration(base) { return fpMotion.scaled(st.cfg,base); }
 
   function $(id) { return document.getElementById(id); }
   function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; }
@@ -150,7 +153,14 @@
     // Ikon diminta 256 px (ukuran terbesar shell) lalu diperkecil halus oleh browser: tajam di layar HiDPI dan saat membesar.
     fp.call("icon", { target: it.p, size: 256 }).then(function (r) {
       if (r && r.abs) { iconUrl[it.p] = fileUrl(r.abs); use(iconUrl[it.p]); }
-    }).catch(function () { box.parentNode && box.parentNode.classList.add("missing"); });
+    }).catch(function () {
+      if (it.fallback && it.fallback !== it.p) {
+        box.replaceChildren();
+        setIcon(box, {p:it.fallback,n:label});
+      } else if (box.parentNode) {
+        box.parentNode.classList.add("missing");
+      }
+    });
   }
 
   /* ---- aplikasi yang sedang terbuka ---- */
@@ -160,8 +170,8 @@
       var idx=w.pinPath!==undefined?st.items.findIndex(function(i){return i.p===w.pinPath;}):-1;
       if(idx<0 && w.e) idx=st.items.findIndex(function(i){return (i.target||i.p).toLowerCase()===w.e.toLowerCase();});
       if(idx>=0&&pinned[idx]) {pinned[idx].push(w);return;}
-      var k = w.e || ("h" + w.h);
-      if (!un[k]) { un[k] = { key: k, exe: w.e, wins: [] }; keys.push(k); if (order[k] == null) order[k] = ++orderN; }
+      var k = w.app || w.e || ("h" + w.h);
+      if (!un[k]) { un[k] = { key: k, exe: w.e, target: w.app || w.e, wins: [] }; keys.push(k); if (order[k] == null) order[k] = ++orderN; }
       un[k].wins.push(w);
     });
     keys.sort(function (a, b) { return order[a] - order[b]; });   // urutan tetap = urutan pertama kali muncul
@@ -180,6 +190,7 @@
     });
   }
   function applyRun() {
+    if (drag) return;
     grp = groups();
     var sig = grp.un.map(function (g) { return g.key; }).join("|");
     if (sig !== lastStruct && !panel) render(); else paintRun();
@@ -198,9 +209,9 @@
     }).finally(function(){pollPending=false;});
   }
   function startPoll() { if (previewing || !fp.hasHost || pollT) return; pollT = setInterval(pollWins, 1000); pollWins(); }
-  function activateGroup(ws) {
+  function activateGroup(ws, source) {
     if (!ws.length) return;
-    if (ws.length > 1) { windowPanel(ws); return; }
+    if (ws.length > 1) { if (panel && panel.group === ws[0].h) closePanel(); else windowPanel(ws, source); return; }
     closePanel(); action("winact", {h:ws[0].h,mode:"toggle"});
   }
   function action(op,args) {
@@ -235,27 +246,119 @@
   }
   function openPanel(title,sub,width,height){
     clearTimeout(panelCloseTimer);closingPanel=null;$("popup").classList.remove("panel-exit");
-    if(panel&&panel.cancel)panel.cancel({id:0});panel={width:width,height:height,anchor:(title==="Mulai"||title==="Cari")?0:lastAnchor};if(hiddenDock)setDockHidden(false);clearTimeout(hideTimer);$("popup").dataset.kind=title;$("popup").setAttribute("aria-label",title);$("popTitle").textContent=title;$("popSub").textContent=sub||"";$("popBody").replaceChildren();$("popup").hidden=false;$("popup").classList.remove("panel-enter");$("popup").classList.add("panel-pending");
+    if(panel&&panel.dispose)panel.dispose();if(panel&&panel.cancel)panel.cancel({id:0});panel={width:width,height:height,anchor:(title==="Mulai"||title==="Cari")?0:lastAnchor};if(hiddenDock)setDockHidden(false);clearTimeout(hideTimer);$("popup").dataset.kind=title;$("popup").setAttribute("aria-label",title);$("popTitle").textContent=title;$("popSub").textContent=sub||"";$("popBody").replaceChildren();$("popup").hidden=false;$("popup").classList.remove("panel-enter");$("popup").classList.add("panel-pending");
     layout().then(function(){if(panel&&$("popup").dataset.kind===title){$("popup").classList.remove("panel-pending");void $("popup").offsetWidth;$("popup").classList.add("panel-enter");}});return $("popBody");
   }
   function closePanel(){
-    if(!panel)return;var old=panel;panel=null;closingPanel=old;if(old.cancel)old.cancel({id:0});
+    if(!panel)return;var old=panel;panel=null;closingPanel=old;if(old.dispose)old.dispose();if(old.cancel)old.cancel({id:0});
     $("popup").classList.remove("panel-enter","panel-pending");$("popup").classList.add("panel-exit");
-    clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},REDUCED?0:180);
+    clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},panelDuration(180));
   }
   function togglePanel(title,fn){if(panel && $("popTitle").textContent===title){closePanel();return;}fn();}
   $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});window.addEventListener("blur",function(){if(!previewing)setTimeout(function(){if(!document.hasFocus())closePanel();},120);});
   function line(body,label,sub,fn,icon){var b=el("button","pop-row");if(icon)b.appendChild(el("span","row-icon",glyph(icon)));var d=el("span","row-label");var main=el("strong");main.textContent=label;d.appendChild(main);if(sub){var small=el("small");small.textContent=sub;d.appendChild(small);}b.appendChild(d);b.onclick=fn;body.appendChild(b);return b;}
-  function windowPanel(ws){var b=openPanel("Jendela terbuka",ws.length+" jendela",350,Math.min(360,65+ws.length*52));ws.forEach(function(w){var r=el("div","window-row window-card");b.appendChild(r);var ico=el("div","launcher-icon");setIcon(ico,{p:w.e||"",n:w.t});r.append(ico);line(r,w.t,w.m?"Diminimalkan":w.a?"Aktif":"Terbuka",function(){closePanel();action("winact",{h:w.h,mode:"focus"});});var x=el("button","control","×");x.title="Tutup jendela";x.onclick=function(){closePanel();action("winclose",{h:w.h});};r.appendChild(x);});}
-  function launcher(focus){var title=focus?"Cari":"Mulai";togglePanel(title,function(){var b=openPanel(title,"",focus?620:660,470),input=el("input","search-field");input.placeholder="Cari aplikasi...";input.setAttribute("aria-label","Cari aplikasi");b.append(input);var heading=el("div","section-label");heading.textContent="Aplikasi disematkan";b.append(heading);var results=el("div","results app-grid");b.append(results);var footer=el("div","pop-footer");b.append(footer);var all=false;line(footer,"Semua aplikasi","",function(){all=!all;draw();},"start");line(footer,"Daya","Kunci, keluar, restart, shutdown",powerPanel,"power");
-    function draw(){var q=input.value.trim().toLowerCase(),seen=new Set();results.replaceChildren();heading.textContent=q?"Hasil pencarian":all?"Semua aplikasi":"Aplikasi disematkan";var pins=st.items.map(function(i){return {name:i.n||nameOf(i.p),abs:i.p};});var items=q||focus||all?pins.concat(appsCache||[]):pins;items.filter(function(i){if(!i.abs||seen.has(i.abs.toLowerCase()))return false;seen.add(i.abs.toLowerCase());return !q||i.name.toLowerCase().includes(q);}).slice(0,100).forEach(function(i){var r=el("button","app-tile"),ico=el("span","launcher-icon"),label=el("span","tile-name");label.textContent=i.name;setIcon(ico,{p:i.abs,n:i.name});r.append(ico,label);r.title=i.name;r.onclick=function(){closePanel();action("launch",{target:i.abs});};results.append(r);});if(!results.childElementCount){var m=el("div","muted-msg");m.textContent="Tidak ada aplikasi";results.append(m);}}
-    input.oninput=draw;draw();if(focus)setTimeout(function(){input.focus();},100);if(!appsCache&&!previewing)fp.call("apps").then(function(r){appsCache=r.apps||[];if(input.isConnected)draw();}).catch(function(e){if(input.isConnected)toast(e.message);});});}
+  function windowPanel(ws, source) {
+    if (source) rememberAnchor(null, source);
+    var columns = Math.max(1, Math.min(ws.length, Math.floor((limits.w - 56) / 168)));
+    var width = Math.min(limits.w - 24, columns * 184 + 28);
+    var body = openPanel("Jendela terbuka", "", width, Math.min(460, 28 + Math.ceil(ws.length / columns) * 142));
+    var current = panel;
+    current.group = ws[0].h;
+    var grid = el("div", "window-grid");
+    grid.style.setProperty("--preview-columns", columns);
+    body.append(grid);
+    var cards = ws.map(function(w) {
+      var card = el("div", "window-card");
+      var open = el("button", "window-open"), title = el("span", "window-title");
+      title.textContent = w.t;
+      open.title = w.t;
+      var preview = el("span", "window-preview"), icon = el("span", "launcher-icon");
+      setIcon(icon, {p:w.app || w.e || "", fallback:w.e, n:w.t});
+      preview.append(icon);
+      open.append(title, preview);
+      open.onclick = function(){closePanel();action("winact",{h:w.h,mode:"focus"});};
+      var close = el("button", "window-close", "×");
+      close.setAttribute("aria-label", "Tutup " + w.t);
+      close.onclick = function(){closePanel();action("winclose",{h:w.h});};
+      card.append(open, close);
+      grid.append(card);
+      return {h:w.h, preview:preview};
+    });
+    var timer, generation = 0;
+    function sync() {
+      clearTimeout(timer);
+      timer = setTimeout(function() {
+        if (panel !== current || previewing || !fp.hasHost) return;
+        var clip = body.getBoundingClientRect();
+        var serial = ++generation;
+        var visible = cards.flatMap(function(card) {
+          var r = card.preview.getBoundingClientRect();
+          return r.top >= clip.top - 1 && r.bottom <= clip.bottom + 1
+            ? [{h:card.h, left:r.left, top:r.top, right:r.right, bottom:r.bottom}] : [];
+        });
+        fp.call("winpreview", {cards:visible}).then(function(r) {
+          if (panel !== current || serial !== generation) return;
+          cards.forEach(function(card) {card.preview.classList.toggle("native", (r.shown || []).includes(card.h));});
+        }).catch(function(){});
+      }, 24);
+    }
+    body.addEventListener("scroll", sync);
+    window.addEventListener("resize", sync);
+    current.dispose = function() {
+      clearTimeout(timer);
+      body.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+      if (!previewing && fp.hasHost) fp.call("winpreview").catch(function(){});
+    };
+    layout().then(function() {
+      if (panel === current) timer = setTimeout(sync, panelDuration(260));
+    });
+  }
+  function launcher(focus){var title=focus?"Cari":"Mulai";togglePanel(title,function(){var b=openPanel(title,"",focus?620:660,470),input=el("input","search-field");input.placeholder="Cari aplikasi...";input.setAttribute("aria-label","Cari aplikasi");b.append(input);var heading=el("div","section-label");heading.textContent="Aplikasi disematkan";b.append(heading);var results=el("div","results app-grid");b.append(results);var footer=el("div","pop-footer");b.append(footer);var all=focus, icons=new IntersectionObserver(function(entries){entries.forEach(function(entry){if(entry.isIntersecting){icons.unobserve(entry.target);var item=entry.target.app;setIcon(entry.target,{p:item.abs,n:item.name});}});},{root:results,rootMargin:"120px"});panel.dispose=function(){icons.disconnect();};line(footer,"Semua aplikasi","",function(){all=!all;draw();},"start");line(footer,"Daya","Kunci, keluar, restart, shutdown",powerPanel,"power");
+    function draw(){var q=input.value.trim().toLowerCase(),seen=new Set();icons.disconnect();results.replaceChildren();heading.textContent=q?"Hasil pencarian":all?"Semua aplikasi":"Aplikasi disematkan";var pins=st.items.map(function(i){return {name:i.n||nameOf(i.p),abs:i.p};});var items=q?pins.concat(appsCache||[]):all?(appsCache||[]):pins;items.filter(function(i){if(!i.abs||seen.has(i.abs.toLowerCase()))return false;seen.add(i.abs.toLowerCase());return !q||i.name.toLowerCase().includes(q);}).forEach(function(i){var r=el("button","app-tile"),ico=el("span","launcher-icon"),label=el("span","tile-name");label.textContent=i.name;ico.app=i;icons.observe(ico);r.append(ico,label);r.title=i.name;r.onclick=function(){closePanel();action("launch",{target:i.abs});};
+      r.draggable=true;r.ondragstart=function(e){launcherDrag=i;e.dataTransfer.setData("application/x-featherpaper-app", i.abs);e.dataTransfer.effectAllowed="copy";};r.ondragend=function(){launcherDrag=null;clearPlacement();};
+      r.oncontextmenu=function(e){e.preventDefault();rememberAnchor(e,r);ownMenu([{id:20,label:"Sematkan ke Dock"}]).then(function(choice){if(choice.id===20)addPaths([i.abs],null,undefined,i.name);});};
+      results.append(r);});if(!results.childElementCount){var m=el("div","muted-msg");m.textContent=!appsCache&&!previewing&&(all||q)?"Memuat aplikasi Windows…":"Tidak ada aplikasi";results.append(m);}}
+    input.oninput=draw;draw();if(focus)setTimeout(function(){input.focus();},100);if(!appsCache&&!previewing)fp.call("apps").then(function(r){appsCache=r.apps||[];if(results.isConnected)draw();}).catch(function(e){if(results.isConnected)toast(e.message);});});}
   function powerPanel(){var b=openPanel("Daya","",250,260);[["Kunci layar","lock"],["Keluar akun","signout"],["Restart","restart"],["Shut down","shutdown"]].forEach(function(pair){line(b,pair[0],"",function(){if(pair[1]==="lock"){closePanel();action("system",{cmd:"lock"});return;}var confirmBody=openPanel("Konfirmasi",pair[0],250,160);line(confirmBody,"Batal","",powerPanel);line(confirmBody,"Ya, "+pair[0],"Simpan pekerjaan terlebih dahulu",function(){closePanel();action("system",{cmd:pair[1]});},"power");},"power");});}
   function calendarPanel(){togglePanel("Kalender",function(){var d=new Date(),b=openPanel("Kalender","",356,430),month=new Date(d.getFullYear(),d.getMonth(),1),nav=el("div","cal-nav"),prev=el("button","control","‹"),next=el("button","control","›"),label=el("strong"),grid=el("div","cal-grid");var time=el("div","calendar-time"),date=el("div","section-label");time.textContent=d.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});date.textContent=d.toLocaleDateString("id-ID",{weekday:"long",day:"numeric",month:"long",year:"numeric"});nav.append(prev,label,next);b.append(time,date,el("hr","pop-divider"),nav,grid);function draw(){label.textContent=month.toLocaleDateString("id-ID",{month:"long",year:"numeric"});grid.replaceChildren();["Sen","Sel","Rab","Kam","Jum","Sab","Min"].forEach(function(x){var c=el("span","weekday");c.textContent=x;grid.append(c);});var off=(month.getDay()+6)%7;for(var i=0;i<off;i++)grid.append(el("span"));var n=new Date(month.getFullYear(),month.getMonth()+1,0).getDate();for(var i=1;i<=n;i++){var c=el("span","day"+(i===d.getDate()&&month.getMonth()===d.getMonth()&&month.getFullYear()===d.getFullYear()?" today":""));c.textContent=i;grid.append(c);}}prev.onclick=function(){month.setMonth(month.getMonth()-1);draw();};next.onclick=function(){month.setMonth(month.getMonth()+1);draw();};draw();});}
-  function hiddenPanel(){togglePanel("Hidden icons",function(){var b=openPanel("Hidden icons","",210,128),grid=el("div","app-grid tray-grid");b.append(grid);var status=el("div","muted-msg");status.textContent="Memuat ikon tray Windows…";b.append(status);
-    if(previewing){status.textContent="Pratinjau: ikon asli hanya tersedia di Windows.";}
-    else sys("tray_list").then(function(r){if(!grid.isConnected)return;status.textContent="";(r.items||[]).forEach(function(item){var t=el("button","app-tile"),ico=el("img","tray-icon"),label=el("span","tile-name");ico.src="data:image/png;base64,"+item.png;label.textContent=item.name||"Ikon tray";t.title=label.textContent;t.append(ico,label);t.onclick=function(){toast("Gunakan tray Windows untuk membuka menu ikon ini.");};grid.append(t);});if(!grid.childElementCount)status.textContent="Ikon tray belum tersedia pada versi Explorer ini.";else{status.textContent="";status.hidden=true;}if(panel&&$("popup").dataset.kind==="Hidden icons"){panel.height=Math.max(76,Math.min(320,Math.ceil(grid.childElementCount/4)*41+20+(status.hidden?0:52)));layout();}}).catch(function(e){if(status.isConnected)status.textContent="Tray belum tersedia: "+e.message;});
-    });}
+  function hiddenPanel() {
+    togglePanel("Hidden icons", function() {
+      var body = openPanel("Hidden icons", "", 210, 126);
+      var current = panel, grid = el("div", "app-grid tray-grid");
+      body.append(grid);
+      var status = message(body, "Memuat ikon tray Windows…");
+      if (previewing) { status.textContent = "Tray tersedia di aplikasi Windows."; return; }
+      sys("tray_list").then(function(result) {
+        if (panel !== current) return;
+        if (result.opened) { closePanel(); return; }
+        for (var item of result.items || []) {
+          var button = el("button", "app-tile"), icon = el("img", "tray-icon");
+          icon.src = "data:image/png;base64," + item.png;
+          icon.alt = "";
+          button.title = item.name || "Ikon tray";
+          button.setAttribute("aria-label", button.title);
+          button.append(icon);
+          (function(key) {
+            function invoke(right) {
+              closePanel();
+              sys("tray_click", {key:key, right:right}).catch(function(e){toast(e.message);});
+            }
+            button.onclick = function(){invoke(false);};
+            button.oncontextmenu = function(e){e.preventDefault();invoke(true);};
+          })(item.key);
+          grid.append(button);
+        }
+        status.hidden = grid.childElementCount > 0;
+        status.textContent = "Tidak ada ikon tersembunyi.";
+        current.height = status.hidden ? Math.max(60, Math.min(320, Math.ceil(grid.childElementCount / 4) * 41 + 15)) : 76;
+        layout();
+      }).catch(function(e) {
+        if (panel === current) status.textContent = e.message;
+        else toast(e.message);
+      });
+    });
+  }
 
   function notificationPanel(){togglePanel("Notifikasi",function(){var b=openPanel("Notifikasi","",376,400);if(previewing){["Featherpaper","Windows Security","Discord"].forEach(function(n){var card=el("div","notice-card");line(card,n,"Contoh notifikasi",function(){card.remove();},"bell");b.append(card);});}else{var empty=el("div","empty-state",glyph("bell"));var label=el("div","muted-msg");label.textContent="Notifikasi asli belum terhubung";empty.append(label);b.append(empty);}line(b,"Buka notifikasi Windows","",function(){closePanel();action("system",{cmd:"notifications"});},"bell");});}
   function systemLink(cmd){closePanel();action("system",{cmd:cmd});}
@@ -269,20 +372,90 @@
   function setReplacement(on){if(!taskbarOK && on){toast("Build tidak mendukung mode pengganti");return;}st.cfg.hideTaskbar=on;if(on){st.cfg.showRunning=true;st.cfg.reserve=true;}save();shellSig="";closePanel();render();}
   function settingsPanel(){var b=openPanel("Pengaturan Dock","Floating Dock",410,410);line(b,st.cfg.hideTaskbar?"Kembalikan taskbar Windows":"Jadikan taskbar utama",st.cfg.hideTaskbar?"Mode pengganti aktif di konfigurasi":"Sembunyikan taskbar asli pada semua monitor",function(){setReplacement(!st.cfg.hideTaskbar);},"desktop");line(b,"Liquid Glass Auto-Hide: "+(st.cfg.autoHide===true?"On":"Off"),"Aktif dalam mode pengganti taskbar",function(){st.cfg.autoHide=st.cfg.autoHide!==true;save();shellSig="";closePanel();render();scheduleHide();},"settings");line(b,"Tema: "+st.cfg.theme,"Klik untuk mengganti tema",function(){st.cfg.theme=({auto:"dark",dark:"light",light:"auto"})[st.cfg.theme]||"auto";save();render();settingsPanel();},"settings");line(b,"Kelola aplikasi dan ukuran","Buka Dock Manager",function(){closePanel();openManager();},"settings");line(b,"Tutup Dock","Taskbar Windows akan dipulihkan",function(){if(!previewing)fp.post("close");},"desktop");}
   function appKey(d){return d.dataset.pin!=null?"pin:"+st.items[Number(d.dataset.pin)].p.toLowerCase():"run:"+d.dataset.key;}
-  function bindReorder(d,primary){
-    d.addEventListener("pointerdown",function(e){if(e.button!==0)return;drag={el:d,x0:e.clientX,moved:false};try{d.setPointerCapture(e.pointerId);}catch(_){};});
-    d.addEventListener("pointermove",function(e){if(!drag||drag.el!==d)return;var dx=e.clientX-drag.x0;if(Math.abs(dx)>6)drag.moved=true;if(drag.moved){d.classList.add("drag");d.style.transform="translateX("+dx+"px)";}});
-    d.addEventListener("pointerup",function(e){if(!drag||drag.el!==d)return;var moved=drag.moved;drag=null;d.classList.remove("drag");d.style.transform="";if(!moved){primary();return;}var nodes=Array.from($("row").querySelectorAll(".it")),others=nodes.filter(function(n){return n!==d;});var index=others.findIndex(function(n){var r=n.getBoundingClientRect();return e.clientX<r.left+r.width/2;});if(index<0)index=others.length;others.splice(index,0,d);var current=others.map(appKey);var prior=Array.isArray(st.cfg.appOrder)?st.cfg.appOrder:[];st.cfg.appOrder=current.concat(prior.filter(function(k){return !current.includes(k);}));save();render();});
-    d.addEventListener("pointercancel",function(){drag=null;d.classList.remove("drag");d.style.transform="";render();});
+  function dropIndex(x, excluded) {
+    var nodes = Array.from($("row").querySelectorAll(".it")).filter(function(node){return node !== excluded;});
+    var index = nodes.findIndex(function(node) {
+      var r = node.getBoundingClientRect();
+      return x < r.left + r.width / 2;
+    });
+    return {nodes:nodes, index:index < 0 ? nodes.length : index};
+  }
+  function clearPlacement() {
+    $("row").querySelectorAll(".insert-before,.insert-after").forEach(function(node) {
+      node.classList.remove("insert-before", "insert-after");
+    });
+    document.body.classList.remove("dropping");
+  }
+  function showPlacement(position) {
+    clearPlacement();
+    document.body.classList.add("dropping");
+    var next = position.nodes[position.index], previous = position.nodes[position.index - 1];
+    if (next) next.classList.add("insert-before");
+    else if (previous) previous.classList.add("insert-after");
+  }
+  function storeOrder(keys) {
+    var prior = Array.isArray(st.cfg.appOrder) ? st.cfg.appOrder : [];
+    st.cfg.appOrder = keys.concat(prior.filter(function(key){return !keys.includes(key);}));
+    var ranks = new Map(keys.map(function(key, i){return [key,i];}));
+    st.items.sort(function(a,b) {
+      return (ranks.get("pin:" + a.p.toLowerCase()) ?? Infinity) - (ranks.get("pin:" + b.p.toLowerCase()) ?? Infinity);
+    });
+  }
+  function edgeScroll(x) {
+    var row = $("row"), bounds = row.getBoundingClientRect();
+    if (x < bounds.left + 26) row.scrollLeft -= 16;
+    else if (x > bounds.right - 26) row.scrollLeft += 16;
+  }
+  function bindReorder(d, primary) {
+    d.addEventListener("pointerdown", function(e) {
+      if (e.button !== 0 || !e.isPrimary) return;
+      drag = {el:d, id:e.pointerId, x:e.clientX, y:e.clientY, moved:false};
+      d.focus({preventScroll:true});
+      d.setPointerCapture(e.pointerId);
+    });
+    d.addEventListener("pointermove", function(e) {
+      if (!drag || drag.el !== d || drag.id !== e.pointerId) return;
+      var dx = e.clientX - drag.x;
+      if (Math.hypot(dx, e.clientY - drag.y) > 6 && !drag.moved) {
+        drag.moved = true;
+        closePanel();
+        d.classList.add("drag");
+      }
+      if (!drag.moved) return;
+      d.style.transform = "translateX(" + dx + "px)";
+      edgeScroll(e.clientX);
+      showPlacement(dropIndex(e.clientX, d));
+    });
+    function finish(e, canceled) {
+      if (!drag || drag.el !== d || drag.id !== e.pointerId) return;
+      var moved = drag.moved;
+      drag = null;
+      clearPlacement();
+      d.classList.remove("drag");
+      d.style.transform = "";
+      if (canceled) {scheduleHide();return;}
+      if (!moved) { primary(); return; }
+      var bar = $("wrap").getBoundingClientRect();
+      if (e.clientY < bar.top - 18 || e.clientY > bar.bottom + 18) {scheduleHide();return;}
+      var position = dropIndex(e.clientX, d);
+      position.nodes.splice(position.index, 0, d);
+      storeOrder(position.nodes.map(appKey));
+      save();
+      render();
+    }
+    d.addEventListener("pointerup", function(e){finish(e,false);});
+    d.addEventListener("pointercancel", function(e){finish(e,true);});
+    d.addEventListener("lostpointercapture", function(e){finish(e,true);});
   }
   function countItems(){return st.items.length+grp.un.length;}
   function applyAppearance(){
-    var d=clamp(Number(st.cfg.dockDarkness)||10,10,100), p=clamp(Number(st.cfg.panelDarkness)||95,10,100);
-    REDUCED=st.cfg.animationEnabled===false;document.documentElement.dataset.motion=REDUCED?"off":"on";
+    REDUCED=!fpMotion.enabled(st.cfg);document.documentElement.dataset.motion=REDUCED?"off":"on";
     var root=document.documentElement.style;
-    root.setProperty("--glass-opacity",String(.44+(d-10)/90*.55));
-    root.setProperty("--panel-opacity",String(.44+(p-10)/90*.55));
+    root.setProperty("--glass-opacity",String(fpMotion.opacity(st.cfg.dockDarkness,10)));
+    root.setProperty("--panel-opacity",String(fpMotion.opacity(st.cfg.panelDarkness,95)));
     root.setProperty("--anim-duration",animationDuration()+"ms");
+    root.setProperty("--panel-in",panelDuration(260)+"ms");
+    root.setProperty("--panel-out",panelDuration(180)+"ms");
   }
   function render() {
     var row = $("row"), s = size(), g = gap();
@@ -301,7 +474,7 @@
       var box = el("div"); box.style.cssText = "width:100%;height:100%"; d.appendChild(box);
       setIcon(box, it.target && !/\.(lnk|url)$/i.test(it.target) ? {p:it.target,n:label} : it);
       d.appendChild(el("i", "dot"));
-      function primary() { var ws = wsOf(d); if (ws.length) activateGroup(ws); else launch(it, d); }
+      function primary() { var ws = wsOf(d); if (ws.length) activateGroup(ws,d); else launch(it, d); }
       d.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); primary(); } });
       bindReorder(d,primary);
       d.addEventListener("contextmenu", function (e) { e.preventDefault(); e.stopPropagation(); rememberAnchor(e,d); itemMenu(it, i); });
@@ -310,13 +483,13 @@
     if (grp.un.length) {
 
       grp.un.forEach(function (gp) {
-        var name = baseName(gp.exe) || gp.wins[0].t;
+        var name = gp.target.includes("!") ? gp.wins[0].t : baseName(gp.exe) || gp.wins[0].t;
         var d = el("div", "it un"); d.title = name; d.dataset.key = gp.key;
         d.setAttribute("role", "button"); d.tabIndex = 0; d.setAttribute("aria-label", name);
         var box = el("div"); box.style.cssText = "width:100%;height:100%"; d.appendChild(box);
-        setIcon(box, { p: gp.exe, n: name });
+        setIcon(box, {p:gp.target,fallback:gp.exe,n:name});
         d.appendChild(el("i", "dot"));
-        function primary() { activateGroup(wsOf(d)); }
+        function primary() { activateGroup(wsOf(d),d); }
         bindReorder(d,primary);
         d.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); primary(); } });
         d.addEventListener("contextmenu", function (e) { e.preventDefault(); e.stopPropagation(); rememberAnchor(e,d); runMenu(gp); });
@@ -340,32 +513,47 @@
     });
   }
   function openManager() { action("openWidget", { name: "dock-manager" }); }
-  function short(t) { t = String(t || ""); return t.length > 48 ? t.slice(0, 47) + "\u2026" : t; }
   function winItems(ws, items) {
-    ws.slice(0, 8).forEach(function (w, k) { items.push({ id: 100 + k, label: short(w.t) }); });
-    if (ws.length) items.push({ sep: true });
+    if (ws.length > 1) items.push({id:9,label:"Pratinjau jendela"}, {sep:true});
+    else if (ws.length === 1) items.push({id:100,label:"Tampilkan jendela"}, {sep:true});
   }
   function closeItems(ws, items) {
     if (ws.length === 1) items.push({ id: 8, label: "Tutup jendela" });
     else if (ws.length > 1) items.push({ id: 8, label: "Tutup semua jendela (" + ws.length + ")" });
   }
   function winActions(ws, id) {            // id 100.. = tampilkan jendela, 8 = tutup. true kalau ditangani
-    if (id >= 100 && id < 108 && ws[id - 100]) { fp.call("winact", { h: ws[id - 100].h, mode: "focus" }).catch(function () {}); setTimeout(pollWins, 150); return true; }
+    if (id === 9 && ws.length) { windowPanel(ws); return true; }
+    if (id === 100 && ws[0]) { fp.call("winact", { h: ws[0].h, mode: "focus" }).catch(function () {}); setTimeout(pollWins, 150); return true; }
     if (id === 8) { ws.forEach(function (w) { fp.call("winclose", { h: w.h }).catch(function () {}); }); setTimeout(pollWins, 400); return true; }
     return false;
   }
-  function ownMenu(items){return new Promise(function(resolve){var b=openPanel("Tindakan aplikasi","",248,Math.min(400,50+items.length*36));panel.cancel=resolve;items.forEach(function(i){if(i.sep){b.appendChild(el("hr","pop-divider"));return;}line(b,i.label,"",function(){var done=panel;done.cancel=null;closePanel();resolve({id:i.id});});});});}
+  function ownMenu(items) {
+    return new Promise(function(resolve) {
+      var height = 16 + items.reduce(function(total,item) {return total + (item.sep ? 9 : 34);}, 0);
+      var body = openPanel("Tindakan aplikasi", "", 240, height);
+      panel.cancel = resolve;
+      items.forEach(function(item) {
+        if (item.sep) { body.append(el("hr", "pop-divider")); return; }
+        line(body, item.label, "", function() {
+          panel.cancel = null;
+          closePanel();
+          resolve({id:item.id});
+        });
+      });
+    });
+  }
   function runMenu(gp) {                   // aplikasi terbuka yang belum ada di Dock
     busy = true;
     var items = [];
     winItems(gp.wins, items);
-    if (gp.exe) items.push({ id: 20, label: "Sematkan ke Dock" });
+    if (gp.target) items.push({ id: 20, label: "Sematkan ke Dock" });
     closeItems(gp.wins, items);
     ownMenu(items).then(function (r) {
       busy = false;
       if (winActions(gp.wins, r.id)) return;
-      if (r.id === 20 && gp.exe) {
-        addPaths([gp.exe],gp.key);
+      if (r.id === 20 && gp.target) {
+        var currentName = gp.wins[0].app ? gp.wins[0].t : baseName(gp.exe);
+        addPaths([gp.target],gp.key,undefined,currentName);
       }
     }).catch(function () { busy = false; });
   }
@@ -391,7 +579,7 @@
   }
   $("wrap").addEventListener("contextmenu", function (e) {
     if (e.target.closest(".it")) return;
-    e.preventDefault(); busy = true;
+    e.preventDefault(); rememberAnchor(e); busy = true;
     ownMenu([{ id: 1, label: "Kelola Dock..." }, { sep: true }, { id: 2, label: "Tutup Dock" }]).then(function (r) {
       busy = false;
       if (r.id === 1) openManager(); else if (r.id === 2) fp.post("close");
@@ -400,7 +588,13 @@
 
   /* ---- efek membesar saat kursor lewat ---- */
   var dockEl = $("wrap");
-  function rememberAnchor(e,explicit){var hit=explicit||e.target.closest(".it,button");if(hit){var r=hit.getBoundingClientRect(),wr=$("wrap").getBoundingClientRect();lastAnchor=r.left+r.width/2-(wr.left+wr.width/2);}}
+  function rememberAnchor(e, explicit) {
+    var target = explicit || (e && e.target.closest(".it,button"));
+    var rect = target && target.getBoundingClientRect();
+    var x = e && e.type === "contextmenu" && (e.clientX || e.clientY)
+      ? e.clientX : rect ? rect.left + rect.width / 2 : e && e.clientX;
+    lastAnchor = Number.isFinite(x) ? x - document.documentElement.clientWidth / 2 : 0;
+  }
   dockEl.addEventListener("pointerdown",rememberAnchor,true);dockEl.addEventListener("contextmenu",rememberAnchor,true);
   // The native window is a stable envelope; only actual dock/panel/edge hover inhibits hiding.
   dockEl.addEventListener("pointerenter",function(){pointerInside=true;clearTimeout(hideTimer);});
@@ -430,23 +624,72 @@
   });
 
   /* ---- seret berkas ke Dock ---- */
-  function addPaths(paths, runningKey) {
-    var current=Array.from($("row").querySelectorAll(".it")).map(appKey);
-    return Promise.all(paths.map(function(p){return previewing?Promise.resolve({p:p,n:nameOf(p),target:p}):fp.call("dockPin",{target:p}).then(function(r){return {p:r.path,n:nameOf(p),target:p};}).catch(function(e){toast("Gagal menyematkan: "+e.message);return null;});})).then(function(items){
-      var added=0; items.filter(Boolean).forEach(function(it){if(!st.items.some(function(x){return x.p.toLowerCase()===it.p.toLowerCase() || (x.target||x.p).toLowerCase()===it.target.toLowerCase();})){st.items.push(it);added++;if(runningKey){var k="pin:"+it.p.toLowerCase();current=current.map(function(x){return x==="run:"+runningKey?k:x;});st.cfg.appOrder=current;}}});if(added){save();render();toast("Aplikasi disematkan ke Dock");}
+  function addPaths(paths, runningKey, beforeKey, appName) {
+    var current = Array.from($("row").querySelectorAll(".it")).map(appKey);
+    return Promise.all(paths.map(function(path) {
+      var name = appName || nameOf(path);
+      if (previewing) return Promise.resolve({p:path,n:name,target:path});
+      return fp.call("dockPin", {target:path}).then(function(result) {
+        return {p:result.path,n:name,target:path};
+      }).catch(function(e){toast("Gagal menyematkan: " + e.message);return null;});
+    })).then(function(items) {
+      var inserted = [];
+      items.filter(Boolean).forEach(function(item) {
+        var old = st.items.find(function(pin) {
+          return pin.p.toLowerCase() === item.p.toLowerCase()
+            || (pin.target || pin.p).toLowerCase() === item.target.toLowerCase();
+        });
+        if (old && beforeKey === undefined) return;
+        if (!old) st.items.push(item);
+        var key = "pin:" + (old || item).p.toLowerCase();
+        if (runningKey && current.includes("run:" + runningKey)) {
+          current = current.map(function(value){return value === "run:" + runningKey ? key : value;});
+        } else if (!inserted.includes(key)) {
+          inserted.push(key);
+        }
+      });
+      if (inserted.length) {
+        var index = current.indexOf(beforeKey);
+        if (index < 0) index = current.length;
+        var left = current.slice(0,index).filter(function(key){return !inserted.includes(key);});
+        var right = current.slice(index).filter(function(key){return !inserted.includes(key);});
+        current = left.concat(inserted, right);
+      }
+      if (inserted.length || runningKey) {storeOrder(current);save();render();}
     });
   }
-  function handleDropped(list) { return addPaths(list.map(function(x){return x.path;})); }
-  var depth = 0;
-  document.addEventListener("dragenter", function (e) { e.preventDefault(); depth++; document.body.classList.add("dropping"); });
-  document.addEventListener("dragover", function (e) { e.preventDefault(); });
-  document.addEventListener("dragleave", function () { depth = Math.max(0, depth - 1); if (!depth) document.body.classList.remove("dropping"); });
-  document.addEventListener("drop", function (e) {
-    e.preventDefault(); depth = 0; document.body.classList.remove("dropping");
-    var files = e.dataTransfer && e.dataTransfer.files;
-    if (!files || !files.length) return;
-    fp.call("dropPaths", {}, files).then(function (r) { handleDropped(r.items || []); }).catch(function () {});
+  var launcherDrag = null;
+  function acceptsDrop(e) {
+    return e.dataTransfer && (launcherDrag || Array.from(e.dataTransfer.types).includes("Files"));
+  }
+  dockEl.addEventListener("dragover", function(e) {
+    if (!acceptsDrop(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    edgeScroll(e.clientX);
+    showPlacement(dropIndex(e.clientX));
   });
+  dockEl.addEventListener("dragleave", function(e) {
+    if (!e.relatedTarget || !dockEl.contains(e.relatedTarget)) clearPlacement();
+  });
+  dockEl.addEventListener("drop", function(e) {
+    if (!acceptsDrop(e)) return;
+    e.preventDefault();
+    var position = dropIndex(e.clientX), next = position.nodes[position.index];
+    var before = next ? appKey(next) : null;
+    clearPlacement();
+    if (launcherDrag) {
+      var item = launcherDrag;
+      launcherDrag = null;
+      closePanel();
+      addPaths([item.abs], null, before, item.name);
+    } else if (e.dataTransfer.files.length) {
+      fp.call("dropPaths", {}, Array.from(e.dataTransfer.files)).then(function(result) {
+        return addPaths((result.items || []).map(function(item){return item.path;}), null, before);
+      }).catch(function(e){toast(e.message);});
+    }
+  });
+  fpMotion.preference.addEventListener("change", applyAppearance);
 
   try { window.chrome.webview.addEventListener("message",function(e){var data=e.data;if(typeof data==="string")try{data=JSON.parse(data);}catch(_){return;}if(data&&data.event==="dock-outside"){closePanel();return;}if(data&&data.event==="dock-shell-changed"){shellSig="";lastFrame="";layout().then(applyShell);return;}if(data&&data.event==="dock-monitor-changed"){fp.call("docklimits").then(function(v){limits=v;lastFrame="";layout();});return;}if(data&&data.event==="feather-start"){if(panel&&$("popTitle").textContent==="Mulai")closePanel();else launcher(false);}}); } catch (_) {}
   fp.bind();

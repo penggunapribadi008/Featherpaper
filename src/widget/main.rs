@@ -798,7 +798,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     #[cfg(feature = "taskbar")]
     if op == "system" && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         let cmd=req.get("cmd").and_then(|v|v.as_str()).unwrap_or("");
-        if matches!(cmd,"tray_list"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
+        if matches!(cmd,"tray_list"|"tray_click"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
             if SYSTEM_BUSY.swap(true,Ordering::AcqRel) {
                 if let Some(wv)=sender {let reply=serde_json::json!({"id":id,"ok":false,"error":"Kontrol sistem sedang bekerja. Coba lagi."});let _=wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));}
                 return;
@@ -836,7 +836,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         Ok(serde_json::json!({}))
     } else if op == "menu" && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         Ok(show_menu(hwnd, &req))
-    } else if matches!(op.as_str(), "winlist" | "winact" | "winclose" | "startmenu" | "taskbar" | "reserve" | "system") {
+    } else if matches!(op.as_str(), "winlist" | "winact" | "winclose" | "winpreview" | "startmenu" | "taskbar" | "reserve" | "system") {
         // Dock sebagai pengganti taskbar (app terbuka, sembunyikan taskbar asli, AppBar). Butuh izin launch.
         if is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
             taskbar_op(hwnd, &req)

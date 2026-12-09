@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="fp-title" content="Kelola Dock">
 <meta name="fp-desc" content="Jendela pengelola Dock: isi Dock, aplikasi terpasang, rapikan desktop, dan tampilan.">
-<meta name="fp-size" content="460x580">
+<meta name="fp-size" content="520x620">
 <meta name="fp-glass" content="1">
 <meta name="fp-perm" content="launch">
 <meta name="fp-anchor" content="center">
 <title>Kelola Dock</title>
 <link rel="stylesheet" href="fp-glass.css">
+<link rel="stylesheet" href="dock-palette.css">
 <style>
   .top { height: 42px; }
   .tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid rgba(255,255,255,.1); flex: none; }
@@ -35,6 +36,28 @@
   .rng { display: flex; align-items: center; gap: 8px; }
   .rng input { width: 120px; accent-color: var(--accent); }
   .rng span { min-width: 38px; text-align: right; font-size: 12px; color: var(--muted); }
+  :root {
+    --fg: var(--text-primary);
+    --muted: var(--text-secondary);
+    --line: rgba(var(--border-rgb), .15);
+    --chip: rgba(var(--bg-card-rgb), var(--card-alpha));
+    --chip-hover: rgba(var(--bg-card-rgb), var(--card-hover-alpha));
+    --ink: var(--accent-text);
+    --panel: rgb(var(--bg-glass-elevated-rgb));
+  }
+  .wrap { background: var(--panel-glass); border-radius: 22px; }
+  .top { height: 54px; padding: 6px 13px 4px 18px; }
+  .top h1 { font-size: 17px; letter-spacing: -.2px; }
+  .tabs { gap: 4px; padding: 4px; margin: 2px 15px 8px; border: 0; border-radius: 12px; background: var(--chip); }
+  .tabs button { border: 0; border-radius: 8px; color: var(--muted); padding: 8px 2px; }
+  .tabs button:hover, .li .mini:hover { color: var(--fg); background: var(--chip-hover); }
+  .tabs button.on { color: var(--fg); background: var(--chip-hover); }
+  .page { padding: 8px 15px 16px; }
+  .bar { align-items: center; }
+  .li { min-height: 47px; }
+  .li .mini:focus-visible, .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .row { gap: 12px; border-color: var(--line); }
+  .sect { color: var(--muted); padding-top: 16px; }
   .toast { bottom: 12px; }
 </style>
 </head>
@@ -50,12 +73,18 @@
 </div>
 
 <script src="fp-glass.js"></script>
+<script src="fp-motion.js"></script>
 <script>
 (function () {
   "use strict";
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
   var DEF = { size: 56, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: false, dockDarkness: 10, panelDarkness: 95, autoHideDelay: 700, animationDuration: 900, animationEnabled: true };
-  var tab = "isi", iconUrl = {}, rootAbs = "";
+  var tab = "isi", iconUrl = {}, rootAbs = "", activeCfg = DEF, writes = Promise.resolve();
+  function appearance(cfg) {
+    activeCfg = cfg;
+    document.documentElement.dataset.theme = cfg.theme || "auto";
+    document.documentElement.style.setProperty("--panel-opacity", fpMotion.opacity(cfg.panelDarkness,95));
+  }
   var cache = { apps: null, desktop: null };
 
   function $(id) { return document.getElementById(id); }
@@ -82,10 +111,13 @@
     });
   }
   function mutate(fn) {
-    return readState().then(function (s) {
+    var operation = writes.then(readState).then(function(s) {
       fn(s);
-      return fp.call("write", { path: FILE, text: JSON.stringify({ v: 1, items: s.items, cfg: s.cfg }, null, 1) }).then(function () { return s; });
+      return fp.call("write", {path:FILE,text:JSON.stringify({v:1,items:s.items,cfg:s.cfg},null,1)})
+        .then(function(){appearance(s.cfg);return s;});
     });
+    writes = operation.catch(function(e){toast(e.message);});
+    return operation;
   }
 
   /* ---- ikon ---- */
@@ -120,13 +152,13 @@
   }
 
   /* ---- tab: Isi ---- */
-  function addItems(paths) {
-    return Promise.all(paths.map(function(p){if(/^https?:/i.test(p))return {p:p,n:nameOf(p),target:p};return fp.call("dockPin",{target:p}).then(function(r){return {p:r.path,n:nameOf(p),target:p};}).catch(function(){return {p:p,n:nameOf(p),target:p};});})).then(function(items){return mutate(function(s){items.forEach(function(it){if(!s.items.some(function(x){return x.p.toLowerCase()===it.p.toLowerCase()||(x.target||x.p).toLowerCase()===it.target.toLowerCase();}))s.items.push(it);});});});
+  function addItems(paths, label) {
+    return Promise.all(paths.map(function(p){if(/^https?:/i.test(p))return {p:p,n:label||nameOf(p),target:p};return fp.call("dockPin",{target:p}).then(function(r){return {p:r.path,n:label||nameOf(p),target:p};}).catch(function(){return {p:p,n:label||nameOf(p),target:p};});})).then(function(items){return mutate(function(s){items.forEach(function(it){if(!s.items.some(function(x){return x.p.toLowerCase()===it.p.toLowerCase()||(x.target||x.p).toLowerCase()===it.target.toLowerCase();}))s.items.push(it);});});});
   }
   function pageIsi() {
     var pg = $("page"); pg.innerHTML = "";
     var bar = el("div", "bar");
-    var imp=el("button","btn ghost","Impor pin Windows");imp.onclick=function(){fp.call("taskbarPins").then(function(r){return addItems((r.entries||[]).map(function(e){return e.abs;}));}).then(function(){toast("Pintasan Windows diimpor; atur urutan dengan drag.");pageIsi();}).catch(function(e){toast(e.message);});};pg.appendChild(imp);
+    var imp=el("button","btn ghost","Impor pin Windows");imp.onclick=function(){fp.call("taskbarPins").then(function(r){return addItems((r.entries||[]).map(function(e){return e.abs;}));}).then(function(){toast("Pintasan Windows diimpor; atur urutan dengan drag.");pageIsi();}).catch(function(e){toast(e.message);});};bar.appendChild(imp);
     var b1 = el("button", "btn", "Tambah file"), b2 = el("button", "btn ghost", "Tambah situs web"), b3 = el("button", "btn ghost", "Buka folder Dock");
     b1.onclick = function () {
       fp.call("pick", {}, null, 600000).then(function (r) {
@@ -171,21 +203,22 @@
     var list = el("div"); pg.appendChild(q); pg.appendChild(list);
     function draw(apps, inDock) {
       var term = q.value.trim().toLowerCase(); list.innerHTML = "";
-      var shown = apps.filter(function (a) { return !term || a.name.toLowerCase().indexOf(term) >= 0; }).slice(0, 300);
+      var shown = apps.filter(function (a) { return !term || a.name.toLowerCase().includes(term); });
       if (!shown.length) { list.appendChild(el("div", "none", "Tidak ada aplikasi yang cocok.")); return; }
       shown.forEach(function (a) {
         var li = el("div", "li"); li.appendChild(iconBox(a.abs, 64));
         var tx = el("div", "tx"); tx.innerHTML = '<div class="nm">' + esc(a.name) + "</div>"; li.appendChild(tx);
         var has = inDock.indexOf(a.abs.toLowerCase()) >= 0;
         if (has) li.appendChild(el("span", "tag", "Sudah ada"));
-        else { var b = el("button", "add", "Tambah"); b.onclick = function () { addItems([a.abs]).then(function () { toast(a.name + " ditambahkan."); pageApps(); }); }; li.appendChild(b); }
+        else { var b = el("button", "add", "Tambah"); b.onclick = function () { addItems([a.abs],a.name).then(function () { toast(a.name + " ditambahkan."); pageApps(); }); }; li.appendChild(b); }
         list.appendChild(li);
       });
       observeIcons(list);
     }
     Promise.all([cache.apps ? Promise.resolve({ apps: cache.apps }) : fp.call("apps"), readState()]).then(function (r) {
+      if (tab !== "apps") return;
       cache.apps = r[0].apps || [];
-      var inDock = r[1].items.map(function (x) { return x.p.toLowerCase(); });
+      var inDock = r[1].items.map(function (x) { return (x.target || x.p).toLowerCase(); });
       draw(cache.apps, inDock);
       q.oninput = function () { draw(cache.apps, inDock); };
     }).catch(function (e) { list.innerHTML = '<div class="none">Gagal membaca aplikasi: ' + esc(e.message) + "</div>"; });
@@ -226,15 +259,20 @@
   function pageLook() {
     var pg = $("page"); pg.innerHTML = "";
     readState().then(function (s) {
+      if (tab !== "look") return;
       function row(label, hint, ctrl) { var r = el("div", "row"), l = el("div", "l", label); if (hint) l.appendChild(el("span", "hint", hint)); r.appendChild(l); r.appendChild(ctrl); pg.appendChild(r); }
       function rng(key, min, max, step, f) {
         var w = el("div", "rng"), i = el("input"), v = el("span", null, f(cur(key)));
         i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = cur(key);
-        i.oninput = function () { v.textContent = f(Number(i.value)); };
+        i.oninput = function () {
+          v.textContent = f(Number(i.value));
+          if (key === "panelDarkness") appearance(Object.assign({},activeCfg,{panelDarkness:Number(i.value)}));
+        };
         i.onchange = function () { var n = Number(i.value); mutate(function (st) { st.cfg[key] = n; }); };
         w.appendChild(i); w.appendChild(v); return w;
       }
       function cur(key) { return key === "tint" ? (s.cfg.tint == null ? (fp.blurOn?32:55) : s.cfg.tint) : s.cfg[key]; }
+      pg.appendChild(el("div", "sect", "Tampilan dan animasi"));
       row("Ukuran Dock", "Tinggi Dock mengikuti ukuran ini", rng("size", 42, 84, 2, function (v) { return v + " px"; }));
       row("Efek membesar", "1 = tanpa efek", rng("zoom", 1, 1.25, 0.05, function (v) { return v.toFixed(2) + "x"; }));
       row("Jarak dari bawah", "Dari tepi bawah layar / taskbar asli", rng("margin", 0, 60, 2, function (v) { return v + " px"; }));
@@ -247,13 +285,13 @@
         t.onclick = flip; t.onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } };
         return t;
       }
+      row("Animasi Dock, panel, dan Rak", "Ikuti pengaturan kurangi gerakan Windows", toggle("animationEnabled", true));
+      row("Kecepatan animasi", "Durasi lebih pendek membuat gerakan lebih cepat", rng("animationDuration",200,1500,50,function(v){return v+" ms";}));
       pg.appendChild(el("div", "sect", "Pengganti taskbar"));
       row("Tampilkan aplikasi yang sedang terbuka", "Titik di bawah ikon = terbuka; klik untuk menampilkan atau meminimalkan", toggle("showRunning", true));
       row("Sembunyikan taskbar Windows", "Semua monitor; taskbar asli kembali jika Dock tidak siap", toggle("hideTaskbar", false));
       row("Liquid Glass Auto-Hide", "Aktif saat Dock menggantikan taskbar Windows", toggle("autoHide", false));
       row("Jeda auto-hide", "Waktu sebelum Dock bersembunyi", rng("autoHideDelay",200,3000,100,function(v){return v+" ms";}));
-      row("Animasi Dock dan panel", "Gerakan Liquid Glass, muncul dan menutup panel", toggle("animationEnabled", true));
-      row("Durasi animasi", "Hide dan reveal menggunakan Easy Ease", rng("animationDuration",200,1500,50,function(v){return v+" ms";}));
       row("Sisakan ruang untuk Dock", "Jendela yang di-maximize berhenti di atas Dock (hanya saat taskbar Windows diganti)", toggle("reserve", true));
       pg.appendChild(el("div", "note", "Taskbar asli otomatis kembali saat Dock ditutup. Kalau taskbar tetap hilang, jalankan featherpaper-widget.exe --restore-taskbar, atau mulai ulang Windows Explorer."));
       pg.appendChild(el("div", "note", "Perubahan ukuran dan tampilan diterapkan ke Dock dalam beberapa detik. Dock bersembunyi sendiri saat ada aplikasi fullscreen."));
@@ -276,13 +314,20 @@
   var TABS = [["isi", "Isi", pageIsi], ["apps", "Aplikasi", pageApps], ["desktop", "Desktop", pageDesktop], ["look", "Tampilan", pageLook]];
   function show(id) {
     tab = id; var t = $("tabs"); t.innerHTML = "";
-    TABS.forEach(function (x) { var b = el("button", x[0] === id ? "on" : "", x[1]); b.onclick = function () { show(x[0]); }; t.appendChild(b); });
-    TABS.filter(function (x) { return x[0] === id; })[0][2]();
+    TABS.forEach(function(x) {
+      var b = el("button", x[0] === id ? "on" : "", x[1]);
+      b.setAttribute("aria-pressed", String(x[0] === id));
+      b.onclick = function(){if(tab !== x[0])show(x[0]);};
+      t.append(b);
+    });
+    TABS.find(function(x){return x[0] === id;})[2]();
+    var duration = fpMotion.scaled(activeCfg,160);
+    if(duration) $("page").animate([{opacity:0,transform:"translateY(4px)"},{opacity:1,transform:"none"}],{duration:duration,easing:"ease-out"});
   }
 
   fp.bind();
   if (!fp.hasHost) { $("page").innerHTML = '<div class="none">Jendela ini berjalan lewat Featherpaper.</div>'; }
-  else { show("isi"); }
+  else { readState().then(function(state){appearance(state.cfg);show("isi");}).catch(function(e){toast(e.message);}); }
 })();
 </script>
 </body>

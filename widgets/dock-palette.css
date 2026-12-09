@@ -1,0 +1,93 @@
+
+  :root {
+    /* Customizable Dock & Glass Variables */
+    --dock-scale: 1;
+    --dock-height: 78px;
+    --icon-size: 48px;
+    --icon-spacing: 8px;
+    --bottom-offset: 18px;
+    --glass-opacity: 0.44;
+    --blur-intensity: 34px;
+    --border-intensity: 0.16;
+    --shadow-intensity: 0.42;
+    --anim-duration: 900ms;
+    --ease-liquid: cubic-bezier(0.42, 0, 0.58, 1);
+    --ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* Dark Mode Palette (Default) */
+    --bg-glass-rgb: 22, 25, 34;
+    --bg-glass-elevated-rgb: 28, 32, 44;
+    --bg-card-rgb: 255, 255, 255;
+    --card-alpha: 0.055;
+    --card-hover-alpha: 0.105;
+    --card-active-alpha: 0.15;
+    --border-rgb: 255, 255, 255;
+    --specular-top: rgba(255, 255, 255, 0.24);
+    --specular-bottom: rgba(255, 255, 255, 0.04);
+    --text-primary: #f4f6fb;
+    --text-secondary: rgba(235, 240, 252, 0.68);
+    --text-muted: rgba(220, 228, 245, 0.44);
+    --accent: #5e9eff;
+    --accent-soft: rgba(94, 158, 255, 0.22);
+    --accent-text: #ffffff;
+    --danger: #ff6b7a;
+    --success: #4cd995;
+    --warning: #f7b955;
+    --shadow-color: 4, 6, 14;
+    --wallpaper-overlay: rgba(8, 10, 18, 0.18);
+  }
+
+  html[data-theme="light"] {
+    --bg-glass-rgb: 244, 247, 252;
+    --bg-glass-elevated-rgb: 250, 252, 255;
+    --bg-card-rgb: 15, 23, 42;
+    --card-alpha: 0.045;
+    --card-hover-alpha: 0.085;
+    --card-active-alpha: 0.12;
+    --border-rgb: 15, 23, 42;
+    --specular-top: rgba(255, 255, 255, 0.85);
+    --specular-bottom: rgba(255, 255, 255, 0.25);
+    --text-primary: #111625;
+    --text-secondary: rgba(17, 22, 37, 0.68);
+    --text-muted: rgba(17, 22, 37, 0.45);
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.14);
+    --accent-text: #ffffff;
+    --danger: #e11d48;
+    --success: #059669;
+    --warning: #d97706;
+    --shadow-color: 15, 23, 42;
+    --wallpaper-overlay: rgba(255, 255, 255, 0.06);
+  }
+
+
+@media(prefers-color-scheme:light){html[data-theme="auto"] {
+    --bg-glass-rgb: 244, 247, 252;
+    --bg-glass-elevated-rgb: 250, 252, 255;
+    --bg-card-rgb: 15, 23, 42;
+    --card-alpha: 0.045;
+    --card-hover-alpha: 0.085;
+    --card-active-alpha: 0.12;
+    --border-rgb: 15, 23, 42;
+    --specular-top: rgba(255, 255, 255, 0.85);
+    --specular-bottom: rgba(255, 255, 255, 0.25);
+    --text-primary: #111625;
+    --text-secondary: rgba(17, 22, 37, 0.68);
+    --text-muted: rgba(17, 22, 37, 0.45);
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.14);
+    --accent-text: #ffffff;
+    --danger: #e11d48;
+    --success: #059669;
+    --warning: #d97706;
+    --shadow-color: 15, 23, 42;
+    --wallpaper-overlay: rgba(255, 255, 255, 0.06);
+}}
+
+
+:root {
+  --panel-opacity: .96;
+  --panel-glass: linear-gradient(165deg,
+    rgba(var(--bg-glass-elevated-rgb), min(1, calc(var(--panel-opacity) + .035))),
+    rgba(var(--bg-glass-rgb), var(--panel-opacity)));
+}

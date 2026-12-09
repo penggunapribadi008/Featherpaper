@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
+use windows::Win32::UI::Shell::IShellItem;
 
 /// Izin "launch": hanya widget yang menandai diri `<meta name="fp-perm" content="launch">` yang boleh
 /// membuka program/berkas di mana saja, mengambil ikon, membaca Desktop dan Start Menu.
@@ -69,6 +70,115 @@ fn scan_lnk(dir: &Path, depth: u32, out: &mut Vec<(String, String)>) {
             }
             out.push((name, p.to_string_lossy().to_string()));
         }
+    }
+}
+
+pub(crate) const APPS_FOLDER: &str = "::{4234d49b-0245-4df3-b780-3893943456e1}";
+
+pub(crate) fn is_shell_app(target: &str) -> bool {
+    let Some(prefix) = target.get(..APPS_FOLDER.len()) else { return false };
+    let Some(id) = target[APPS_FOLDER.len()..].strip_prefix('\\') else { return false };
+    prefix.eq_ignore_ascii_case(APPS_FOLDER)
+        && !id.is_empty()
+        && !id.contains(['\\', '/', '"'])
+        && !id.chars().any(char::is_control)
+}
+
+fn app_target(parsing_name: String) -> Option<String> {
+    use windows::core::GUID;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+    if Path::new(&parsing_name).is_absolute() || is_shell_app(&parsing_name) {
+        return Some(parsing_name);
+    }
+    let folder_path = parsing_name.strip_prefix('{').and_then(|name| name.split_once("}\\"));
+    if let Some((guid, tail)) = folder_path.and_then(|(folder, tail)| Some((GUID::try_from(folder).ok()?, tail))) {
+        // Windows can abbreviate known paths as {KnownFolderId}\relative\file.
+        unsafe {
+            let path = SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, HANDLE::default()).ok()?;
+            let absolute = path.to_string();
+            CoTaskMemFree(Some(path.0.cast()));
+            return absolute.ok().map(|base| Path::new(&base).join(tail).to_string_lossy().into_owned());
+        }
+    }
+    let target = format!("{APPS_FOLDER}\\{parsing_name}");
+    is_shell_app(&target).then_some(target)
+}
+
+thread_local! {
+    static SHELL_APPS: std::cell::RefCell<std::collections::HashMap<String, IShellItem>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn shell_apps() -> windows::core::Result<Vec<(String, String)>> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, KF_FLAG_DEFAULT,
+        SHGetKnownFolderItem, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
+    };
+    unsafe fn display_name(item: &IShellItem, kind: SIGDN) -> windows::core::Result<String> {
+        let name = item.GetDisplayName(kind)?;
+        let value = name.to_string();
+        CoTaskMemFree(Some(name.0.cast()));
+        Ok(value?)
+    }
+
+    unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, HANDLE::default())?;
+        let enumeration: IEnumShellItems = folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
+        let mut apps = Vec::new();
+        let mut items = std::collections::HashMap::new();
+        loop {
+            let mut entry = [None];
+            enumeration.Next(&mut entry, None)?;
+            let Some(item) = entry[0].take() else { break };
+            let Ok(name) = display_name(&item, SIGDN_NORMALDISPLAY) else { continue };
+            let Some(target) = display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING).ok().and_then(app_target) else { continue };
+            if !name.is_empty() {
+                if is_shell_app(&target) {
+                    items.insert(target.to_lowercase(), item);
+                }
+                apps.push((name, target));
+            }
+        }
+        SHELL_APPS.with(|cache| *cache.borrow_mut() = items);
+        Ok(apps)
+    }
+}
+
+pub(crate) fn shell_app(target: &str) -> Result<IShellItem, String> {
+    let key = target.to_lowercase();
+    let get = || SHELL_APPS.with(|cache| cache.borrow().get(&key).cloned());
+    if let Some(item) = get() {
+        return Ok(item);
+    }
+    shell_apps().map_err(|e| e.to_string())?;
+    get().ok_or_else(|| "Aplikasi Windows tidak ditemukan".into())
+}
+
+fn launch_shell_app(target: &str) -> Result<(), String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        SHGetIDListFromObject, ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let item = shell_app(target)?;
+    unsafe {
+        let id = SHGetIDListFromObject(&item).map_err(|e| e.to_string())?;
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC,
+            nShow: SW_SHOWNORMAL.0,
+            lpIDList: id.cast(),
+            ..Default::default()
+        };
+        let result = ShellExecuteExW(&mut info);
+        CoTaskMemFree(Some(id.cast()));
+        result.map_err(|e| format!("Windows gagal membuka aplikasi: {e}"))
     }
 }
 
@@ -478,6 +588,10 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
                 return Err("target kosong".into());
             }
             let web = t.starts_with("http://") || t.starts_with("https://");
+            if is_shell_app(t) {
+                launch_shell_app(t)?;
+                return Ok(json!({}));
+            }
             if !web && !Path::new(t).exists() {
                 return Err("berkas tidak ditemukan".into());
             }
@@ -531,18 +645,21 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
             Ok(json!({ "entries": out }))
         }
 
-        // Aplikasi terpasang (pintasan Start Menu).
+        // Katalog aplikasi Windows, termasuk paket Microsoft Store.
         "apps" => {
             need_launch()?;
-            let mut found: Vec<(String, String)> = Vec::new();
-            if let Ok(pd) = std::env::var("ProgramData") {
-                scan_lnk(&PathBuf::from(pd).join("Microsoft").join("Windows").join("Start Menu").join("Programs"), 0, &mut found);
+            let mut found = shell_apps().unwrap_or_default();
+            if found.is_empty() {
+                for scope in ["APPDATA", "ProgramData"] {
+                    if let Some(base) = std::env::var_os(scope) {
+                        let programs = PathBuf::from(base).join("Microsoft/Windows/Start Menu/Programs");
+                        scan_lnk(&programs, 0, &mut found);
+                    }
+                }
             }
-            if let Ok(ad) = std::env::var("APPDATA") {
-                scan_lnk(&PathBuf::from(ad).join("Microsoft").join("Windows").join("Start Menu").join("Programs"), 0, &mut found);
-            }
-            found.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-            found.dedup_by(|a, b| a.0.to_lowercase() == b.0.to_lowercase());
+            found.sort_by_cached_key(|(name, _)| name.to_lowercase());
+            let mut seen = std::collections::HashSet::new();
+            found.retain(|(_, target)| seen.insert(target.to_lowercase()));
             let out: Vec<Value> = found.into_iter().map(|(n, p)| json!({ "name": n, "abs": p })).collect();
             Ok(json!({ "apps": out }))
         }
@@ -551,6 +668,10 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
         "dockPin" => {
             need_launch()?;
             let t = text_arg(req, "target");
+            if is_shell_app(t) {
+                shell_app(t)?;
+                return Ok(json!({"path":t,"shortcut":false}));
+            }
             let p = Path::new(t);
             if !p.exists() { return Err("Target tidak ditemukan".into()); }
             if p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")) {
@@ -583,7 +704,7 @@ pub fn call(req: &Value, dropped: &[String]) -> Result<Value, String> {
             let t = text_arg(req, "target");
             let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(96).clamp(32, 256) as u32;
             let p = Path::new(t);
-            if !p.exists() {
+            if !is_shell_app(t) && !p.exists() {
                 return Err("berkas tidak ditemukan".into());
             }
             let mtime = millis(std::fs::metadata(p).ok().and_then(|m| m.modified().ok()));
