@@ -59,6 +59,10 @@ mod taskbar;
 mod lnk;
 
 static NAME: OnceLock<String> = OnceLock::new();
+#[cfg(feature = "taskbar")]
+static SYSTEM_REPLY: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+#[cfg(feature = "taskbar")]
+static SYSTEM_BUSY: AtomicBool = AtomicBool::new(false);
 /// Mode wallpaper: HWND jendela wall milik engine (0 = mode widget biasa).
 static PARENT: AtomicIsize = AtomicIsize::new(0);
 
@@ -711,6 +715,23 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     };
     let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
     let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    #[cfg(feature = "taskbar")]
+    if op == "system" && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
+        let cmd=req.get("cmd").and_then(|v|v.as_str()).unwrap_or("");
+        if matches!(cmd,"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
+            if SYSTEM_BUSY.swap(true,Ordering::AcqRel) {
+                if let Some(wv)=sender {let reply=serde_json::json!({"id":id,"ok":false,"error":"Kontrol sistem sedang bekerja. Coba lagi."});let _=wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));}
+                return;
+            }
+            let raw=hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let reply=match taskbar::system_action(&req) {Ok(v)=>serde_json::json!({"id":id,"ok":true,"data":v}),Err(e)=>serde_json::json!({"id":id,"ok":false,"error":e})};
+                if let Ok(mut slot)=SYSTEM_REPLY.lock(){*slot=Some(reply);}
+                unsafe { let _=PostMessageW(HWND(raw as *mut core::ffi::c_void),WM_APP+0x32,WPARAM(0),LPARAM(0)); }
+            });
+            return;
+        }
+    }
     let result: Result<serde_json::Value, String> = if op == "resize" {
         let w = req.get("w").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         let h = req.get("h").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -825,6 +846,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     match msg {
         #[cfg(feature = "taskbar")]
         m if m == WM_APP + 0x31 => { if wparam.0 == 1 { taskbar::refresh_reserve(hwnd); } LRESULT(0) }
+        #[cfg(feature = "taskbar")]
+        m if m == WM_APP+0x32 => {
+            let reply=SYSTEM_REPLY.lock().ok().and_then(|mut slot|slot.take());
+            SYSTEM_BUSY.store(false,Ordering::Release);
+            if let Some(reply)=reply {CTRL.with(|c| {if let Some(wv)=c.borrow().as_ref().and_then(|ctrl|ctrl.CoreWebView2().ok()) {let _=wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));}});}
+            LRESULT(0)
+        }
         WM_SIZE => {
             CTRL.with(|c| {
                 if let Some(ctrl) = c.borrow().as_ref() {

@@ -54,7 +54,7 @@
 (function () {
   "use strict";
   var FILE = "Dock/dock.json", BERKAS = "Dock/Berkas";
-  var DEF = { size: 36, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
+  var DEF = { size: 44, zoom: 1.08, tint: null, margin: 12, moveDesktop: false, showRunning: true, hideTaskbar: false, reserve: true, theme: "auto", autoHide: true };
   var tab = "isi", iconUrl = {}, rootAbs = "";
   var cache = { apps: null, desktop: null };
 
@@ -75,7 +75,7 @@
   function readState() {
     return fp.call("read", { path: FILE }).then(function (r) {
       var s = { items: [], cfg: Object.assign({}, DEF) };
-      if (r.text) { try { var j = JSON.parse(r.text); s.items = Array.isArray(j.items) ? j.items : []; s.cfg = Object.assign({}, DEF, j.cfg || {}); if (!s.cfg.glassFix114) { s.cfg.size = 36; s.cfg.zoom = 1.08; s.cfg.margin = 12; s.cfg.tint = null; s.cfg.compactV6 = true; s.cfg.glassFix114 = true; } } catch (e) {} }
+      if (r.text) { try { var j = JSON.parse(r.text); s.items = Array.isArray(j.items) ? j.items : []; s.cfg = Object.assign({}, DEF, j.cfg || {}); if (!s.cfg.glassFix114) { s.cfg.size = 44; s.cfg.zoom = 1.08; s.cfg.margin = 12; s.cfg.tint = null; s.cfg.compactV6 = true; s.cfg.glassFix114 = true; } } catch (e) {} }
       return s;
     });
   }

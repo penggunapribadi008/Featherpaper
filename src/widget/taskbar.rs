@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -351,14 +352,84 @@ pub unsafe fn tick(hwnd: HWND) {
     }
 }
 
-unsafe fn system_action(req: &Value) -> Result<Value,String> {
+// Fixed executable names and argv (no shell interpolation of network names).
+fn system_command(exe: &str, args: &[&str]) -> Result<String,String> {
+    let output=std::process::Command::new(exe).args(args).creation_flags(0x08000000).output().map_err(|e|e.to_string())?;
+    let text=String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() { let error=String::from_utf8_lossy(&output.stderr); return Err(format!("{}: {} {}",exe,text,error.trim())); }
+    Ok(text)
+}
+fn powershell(script: &str) -> Result<String,String> {
+    system_command("powershell.exe", &["-NoLogo","-NoProfile","-NonInteractive","-Command",script])
+}
+fn system_spawn(exe: &str,args: &[&str]) -> Result<Value,String> {
+    std::process::Command::new(exe).args(args).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
+    Ok(json!({}))
+}
+pub fn system_action(req: &Value) -> Result<Value,String> {
     let cmd=req.get("cmd").and_then(Value::as_str).unwrap_or("");
+    match cmd {
+        "lock" => return system_spawn("rundll32.exe", &["user32.dll,LockWorkStation"]),
+        "signout" => return system_spawn("shutdown.exe", &["/l"]),
+        "restart" => return system_spawn("shutdown.exe", &["/r","/t","0"]),
+        "shutdown" => return system_spawn("shutdown.exe", &["/s","/t","0"]),
+        "soundpanel" => return system_spawn("control.exe", &["mmsys.cpl"]),
+        "mixer" => return system_spawn("explorer.exe", &["ms-settings:apps-volume"]),
+        "audio_list" | "audio_select" | "volume_set" => {
+            let mut script=include_str!("dock_audio.ps1").to_owned();
+            if cmd=="audio_select" {
+                let id=req.get("device").and_then(Value::as_str).unwrap_or("");
+                if id.is_empty() || id.len()>512 || id.chars().any(|c|c.is_control()) {return Err("ID audio tidak valid".into());}
+                script.push_str(&format!("\n[FeatherAudio.Audio]::Select('{}')\n",id.replace('\'',"''")));
+            } else if cmd=="volume_set" {
+                let v=req.get("value").and_then(Value::as_u64).ok_or("Volume tidak valid")?.min(100);
+                script.push_str(&format!("\n[FeatherAudio.Audio]::SetVolume({})\n",v));
+            }
+            script.push_str("\n[FeatherAudio.Audio]::List() | ConvertTo-Json -Depth 4 -Compress\n");
+            let out=powershell(&script)?;
+            return serde_json::from_str(&out).map_err(|e|format!("Respons audio tidak valid: {}",e));
+        },
+        "wifi_scan" => {
+            // SSID is a stable technical label in netsh output; no password retrieval.
+            let out=system_command("netsh.exe", &["wlan","show","networks","mode=ssid"])?;
+            let mut items: Vec<String>=Vec::new();
+            for line in out.lines() { if let Some((label,value))=line.trim().split_once(':') {
+                let label=label.trim(); let name=value.trim();
+                if label.strip_prefix("SSID ").map(|n| n.trim().parse::<u32>().is_ok()).unwrap_or(false) && !name.is_empty() && !items.iter().any(|n|n==name) {items.push(name.to_owned());}
+            }}
+            if items.is_empty() && !out.contains("SSID") {return Err("Daftar Wi-Fi tidak tersedia. Periksa adaptor dan izin lokasi Windows.".into());}
+            return Ok(json!({"items":items}));
+        },
+        "wifi_connect" => {
+            let name=req.get("name").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() || name.chars().any(|c|c.is_control()) {return Err("Nama jaringan tidak valid".into());}
+            let profile=format!("name={}",name); let ssid=format!("ssid={}",name);
+            system_command("netsh.exe", &["wlan","connect",&profile,&ssid])?;
+            return Ok(json!({}));
+        },
+        "wifi_disconnect" => {system_command("netsh.exe", &["wlan","disconnect"])?;return Ok(json!({}));},
+        "bluetooth_list" => {
+            let out=powershell("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-PnpDevice -Class Bluetooth -PresentOnly | Where-Object {$_.FriendlyName} | Select-Object -ExpandProperty FriendlyName -Unique")?;
+            return Ok(json!({"items":out.lines().filter(|s|!s.trim().is_empty()).collect::<Vec<_>>()}));
+        },
+        "brightness_get" => {
+            let out=powershell("$ErrorActionPreference='Stop'; Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Where-Object Active | Select-Object -First 1 -ExpandProperty CurrentBrightness")?;
+            let value=out.trim().parse::<u32>().map_err(|_|"Monitor tidak mendukung kontrol WMI".to_string())?;
+            return Ok(json!({"value":value.min(100)}));
+        },
+        "brightness_set" => {
+            let v=req.get("value").and_then(Value::as_u64).ok_or("Kecerahan tidak valid")?.min(100);
+            let script=format!("$ErrorActionPreference='Stop'; $m=Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Where-Object Active; if (!$m) {{throw 'Monitor tidak didukung'}}; $m | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=[uint32]0;Brightness=[byte]{}}} | Out-Null",v);
+            powershell(&script)?;return Ok(json!({"value":v}));
+        },
+        _=>{}
+    }
     let key=match cmd { "taskview"=>Some(0x09), "desktop"=>Some(0x44), "notifications"=>Some(0x4e), "quick"=>Some(0x41), _=>None };
     if let Some(key)=key {
-        keybd_event(0x5b,0,KEYBD_EVENT_FLAGS(0),0);
+        unsafe { keybd_event(0x5b,0,KEYBD_EVENT_FLAGS(0),0);
         keybd_event(key,0,KEYBD_EVENT_FLAGS(0),0);
         keybd_event(key,0,KEYEVENTF_KEYUP,0);
-        keybd_event(0x5b,0,KEYEVENTF_KEYUP,0);
+        keybd_event(0x5b,0,KEYEVENTF_KEYUP,0); }
     } else {
         let uri=match cmd {"sound"=>"ms-settings:sound", "network"=>"ms-settings:network", "wifi"=>"ms-settings:network-wifi", "bluetooth"=>"ms-settings:bluetooth", "power"=>"ms-settings:powersleep", _=>return Err("aksi sistem tidak dikenal".into())};
         std::process::Command::new("explorer.exe").arg(uri).spawn().map_err(|e|e.to_string())?;
