@@ -40,14 +40,14 @@ use webview2_com::{
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWINDOWATTRIBUTE};
-use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR, MonitorFromPoint, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHCreateMemStream, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, GetAsyncKeyState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod bridge;
@@ -72,6 +72,10 @@ const TIMER_TICK: usize = 3;
 const TIMER_BEEP: usize = 4;
 const TIMER_TRAY: usize = 5;
 const TIMER_PREVIEW: usize = 6;
+const TIMER_DOCK_OUTSIDE: usize = 7;
+static DOCK_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
+static DOCK_CHILDREN: Mutex<Vec<(usize, std::process::Child)>> = Mutex::new(Vec::new());
+static DOCK_MON_RECT: Mutex<Option<(i32,i32,i32,i32)>> = Mutex::new(None);
 
 /// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
 const TOLERANCE: i32 = 2;
@@ -609,7 +613,7 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
             *g = Some((x, y));
         }
     } else if mode != 0 {
-        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mon = if is_dock() && !PREVIEW.load(Ordering::Relaxed) {dock_monitor(hwnd)} else {MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)};
         let mut mi = MONITORINFO::default();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(mon, &mut mi).as_bool() {
@@ -628,16 +632,84 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
 }
 
 /// Only the built-in dock may resize its native popup frame or change the shell.
-fn is_dock() -> bool { NAME.get().map_or(false, |n| n == "dock") }
+fn dock_index() -> Option<usize> {
+    let name = NAME.get()?;
+    if name == "dock" { Some(0) } else { name.strip_prefix("dock~monitor-")?.parse::<usize>().ok().filter(|i| *i>0) }
+}
+fn is_dock() -> bool { dock_index().is_some() }
+fn dock_is_primary() -> bool { dock_index()==Some(0) }
+unsafe extern "system" fn dock_monitor_cb(_mon: HMONITOR, _dc: HDC, rc: *mut RECT, lp: LPARAM) -> BOOL {
+    (&mut *(lp.0 as *mut Vec<RECT>)).push(*rc);
+    TRUE
+}
+unsafe fn dock_monitors() -> Vec<RECT> {
+    let mut mons=Vec::<RECT>::new();
+    let _=EnumDisplayMonitors(HDC::default(),None,Some(dock_monitor_cb),LPARAM(&mut mons as *mut _ as isize));
+    mons.sort_by_key(|r| (if r.left==0 && r.top==0 {0} else {1},r.left,r.top));
+    mons
+}
+unsafe fn dock_monitor(hwnd: HWND) -> HMONITOR {
+    if let Some(r)=dock_index().and_then(|i| dock_monitors().get(i).copied()) {
+        return MonitorFromPoint(POINT{x:r.left+(r.right-r.left)/2,y:r.top+(r.bottom-r.top)/2},MONITOR_DEFAULTTONEAREST);
+    }
+    MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)
+}
+fn dock_instance_name(i:usize)->String { if i==0 {"dock".into()} else {format!("dock~monitor-{i}")} }
+unsafe fn dock_window(i:usize)->Option<HWND> {
+    FindWindowW(w!("FeatherpaperWidget"),&HSTRING::from(format!("FeatherpaperWidget-{}",dock_instance_name(i)))).ok()
+}
+/// Refuse to hide Explorer until every assigned monitor has a live, initialized dock.
+unsafe fn dock_all_ready() -> bool {
+    let mons=dock_monitors();
+    !mons.is_empty() && mons.iter().enumerate().all(|(i,r)| {
+        let Some(hwnd)=dock_window(i) else {return false;};
+        let mut wr=RECT::default();
+        let target=MonitorFromPoint(POINT{x:r.left+(r.right-r.left)/2,y:r.top+(r.bottom-r.top)/2},MONITOR_DEFAULTTONEAREST);
+        GetWindowRect(hwnd,&mut wr).is_ok() && wr.bottom-wr.top>=160 && MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)==target
+    })
+}
+fn post_dock_event(event:&str) {
+    let message=serde_json::json!({"event":event}).to_string();
+    CTRL.with(|c| {if let Some(wv)=c.borrow().as_ref().and_then(|ctrl|ctrl.CoreWebView2().ok()) {let _=unsafe{wv.PostWebMessageAsString(&HSTRING::from(message))};}});
+}
+/// The main dock supervises one sibling process per additional monitor; siblings never own Explorer's saved state.
+unsafe fn dock_monitor_tick(hwnd:HWND) {
+    let Some(i)=dock_index() else{return;};
+    let mons=dock_monitors();
+    if i>0 && (dock_window(0).is_none() || i>=mons.len()) {
+        #[cfg(feature="taskbar")]
+        if dock_window(0).is_none() {taskbar::restore_taskbar();}
+        let _=PostMessageW(hwnd,WM_CLOSE,WPARAM(0),LPARAM(0));return;
+    }
+    if i==0 {
+        if let Ok(mut children)=DOCK_CHILDREN.lock() {
+            children.retain_mut(|(index,child)| {
+                if *index>=mons.len() {if let Some(w)=dock_window(*index){let _=PostMessageW(w,WM_CLOSE,WPARAM(0),LPARAM(0));}return false;}
+                matches!(child.try_wait(),Ok(None))
+            });
+            for n in 1..mons.len() {
+                if dock_window(n).is_some() || children.iter().any(|(index,_)| *index==n) {continue;}
+                if let Ok(exe)=std::env::current_exe() {
+                    if let Ok(child)=std::process::Command::new(exe).arg(dock_instance_name(n)).spawn(){children.push((n,child));}
+                }
+            }
+        }
+    }
+    if let Some(r)=mons.get(i) {
+        let current=(r.left,r.top,r.right,r.bottom);
+        let changed=DOCK_MON_RECT.lock().map(|mut old| {let change=*old!=Some(current);*old=Some(current);change}).unwrap_or(false);
+        if changed {post_dock_event("dock-monitor-changed");}
+    }
+}
 
 unsafe fn dock_limits(hwnd: HWND) -> Result<serde_json::Value, String> {
-    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mon = dock_monitor(hwnd);
     let mut mi = MONITORINFO::default();
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     if !GetMonitorInfoW(mon, &mut mi).as_bool() { return Err("monitor tidak ditemukan".into()); }
     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
     Ok(serde_json::json!({"w": ((mi.rcMonitor.right-mi.rcMonitor.left) as f32/scale) as i32,
-        "h": ((mi.rcWork.bottom-mi.rcWork.top) as f32/scale) as i32}))
+        "h": ((mi.rcMonitor.bottom-mi.rcMonitor.top) as f32/scale) as i32}))
 }
 
 unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -657,9 +729,9 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let bar_bottom = rc.bottom-px(offset);
     // Include the animation envelope when visible; only a 6px reveal strip receives input when hidden.
     let bar = if strip {
-        CreateRectRgn(0,rc.bottom-px(6),rc.right+1,rc.bottom+1)
+        CreateRectRgn((left-px(bw*17/100)).max(0),rc.bottom-px(8),(left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
     } else if liquid {
-        CreateRectRgn((left-px(12)).max(0),bar_bottom-px(bh), (left+px(bw+12)).min(rc.right)+1,rc.bottom+1)
+        CreateRectRgn((left-px(bw*17/100)).max(0),bar_bottom-px(bh), (left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
     } else {
         // Leave the smooth capsule outline to WebView alpha instead of a hard GDI ellipse.
         CreateRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right),bar_bottom)
@@ -668,10 +740,16 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     if pw>0 && ph>0 {
         let shift = req.get("popX").and_then(|v|v.as_i64()).unwrap_or(0).clamp(-1500,1500) as i32;
         let x = ((rc.right-px(pw))/2+px(shift)).clamp(0,(rc.right-px(pw)).max(0));
-        let pop = CreateRoundRectRgn(x,0,x+px(pw)+1,px(ph)+1,px(44),px(44));
+        let pop_bottom=bar_bottom-px(bh+10);
+        let pop_top=(pop_bottom-px(ph)).max(0);
+        let pop = CreateRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1);
         if !pop.is_invalid() { let _ = CombineRgn(bar,bar,pop,RGN_OR); let _ = DeleteObject(pop); }
     }
     if SetWindowRgn(hwnd,bar,true) == 0 { let _ = DeleteObject(bar); return Err("region dock gagal diterapkan".into()); }
+    let open=pw>0 && ph>0;
+    if DOCK_PANEL_OPEN.swap(open,Ordering::Relaxed)!=open {
+        if open {let _=SetTimer(hwnd,TIMER_DOCK_OUTSIDE,65,None);} else {let _=KillTimer(hwnd,TIMER_DOCK_OUTSIDE);}
+    }
     Ok(serde_json::json!({}))
 }
 
@@ -897,8 +975,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = KillTimer(hwnd, TIMER_COVER);
                     update_cover(hwnd);
                 }
+                TIMER_DOCK_OUTSIDE => {
+                    if is_dock() && DOCK_PANEL_OPEN.load(Ordering::Relaxed) && (GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0) {
+                        let mut pt=POINT::default();
+                        if GetCursorPos(&mut pt).is_ok() {
+                            let hit=WindowFromPoint(pt);
+                            if hit!=hwnd && GetAncestor(hit,GA_ROOT)!=hwnd {post_dock_event("dock-outside");}
+                        }
+                    }
+                }
                 TIMER_TICK => {
                     check_alarm(hwnd);
+                    if is_dock() {dock_monitor_tick(hwnd);}
                     #[cfg(feature = "taskbar")]
                     if is_dock() { taskbar::tick(hwnd); }
                     // Cadangan kalau ada event yang terlewat: cek ulang tiap 5 detik.
@@ -938,6 +1026,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DESTROY => {
             if PARENT.load(Ordering::Relaxed) == 0 && !PREVIEW.load(Ordering::Relaxed) {
+                if dock_is_primary() {for i in 1..dock_monitors().len() {if let Some(w)=dock_window(i){let _=PostMessageW(w,WM_CLOSE,WPARAM(0),LPARAM(0));}}}
                 save_pos(hwnd);
                 remove_balloon_icon(hwnd);
                 #[cfg(feature = "taskbar")]
@@ -994,7 +1083,7 @@ fn split_name(name: &str) -> (String, String) {
 
 /// Tanda "ditutup pengguna": UI membacanya untuk mematikan saklar widget ini di tab Widget.
 fn write_closed_marker() {
-    let name = NAME.get().map(|s| s.as_str()).unwrap_or("widget");
+    let name = if is_dock() {"dock"} else {NAME.get().map(|s| s.as_str()).unwrap_or("widget")};
     let dir = data_root().join("run");
     if std::fs::create_dir_all(&dir).is_ok() {
         let _ = std::fs::write(dir.join(format!("{name}.closed")), "1");
@@ -1078,7 +1167,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     // Dock uses per-pixel transparency, not a rectangular DWM blur surface.
-    let blur = glass && name != "dock" && blur_enabled();
+    let blur = glass && base_name != "dock" && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1168,6 +1257,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Jaga supaya tidak keluar dari desktop virtual (misalnya monitor dicabut).
         x = x.clamp(vx, (vx + sw - 80).max(vx));
         y = y.clamp(vy, (vy + sh - 80).max(vy));
+        if is_dock() && !preview {
+            if let Some(m)=dock_index().and_then(|i|dock_monitors().get(i).copied()) {
+                x=m.left+((m.right-m.left-ww)/2).max(0);
+                y=(m.bottom-wh-18).max(m.top);
+            }
+        }
         if preview {
             // Pratinjau: jendela di luar layar (kiri desktop virtual), tidak mengganggu pengguna.
             x = vx - ww - 400;
@@ -1195,8 +1290,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )?;
 
         // Sudut membulat (Windows 11; di Windows 10 diabaikan). 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = bulat.
-        let pref: i32 = if name == "dock" { 1 } else { 2 };
-        if name == "dock" {
+        let pref: i32 = if base_name == "dock" { 1 } else { 2 };
+        if base_name == "dock" {
             let no_border: u32 = 0xffff_fffe; // DWMWA_COLOR_NONE
             let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(34),
                 &no_border as *const u32 as *const core::ffi::c_void,
@@ -1221,7 +1316,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     set_blur(hwnd, false); // bening tanpa blur (tanpa ini jendela kaca jadi hitam pekat)
                 }
                 // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
-                if name != "dock" && windows_build() < 22000 {
+                if base_name != "dock" && windows_build() < 22000 {
                     ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
                     apply_round_region(hwnd);
                 }
@@ -1283,7 +1378,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = settings.SetAreDevToolsEnabled(false);
         let _ = settings.SetIsStatusBarEnabled(false);
         let _ = settings.SetIsZoomControlEnabled(false);
-        if name == "dock" {
+        if base_name == "dock" {
             let _ = controller.SetZoomFactor(1.0);
             if let Ok(c3) = controller.cast::<ICoreWebView2Controller3>() {
                 let _ = c3.SetShouldDetectMonitorScaleChanges(true);
@@ -1327,6 +1422,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
                         } else if text == "close" {
                             write_closed_marker();
+                            if is_dock() && !dock_is_primary() {if let Some(main)=dock_window(0){let _=PostMessageW(main,WM_CLOSE,WPARAM(0),LPARAM(0));}}
                             let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                         } else if let Some(rest) = text.strip_prefix("alarm|") {
                             set_alarm(rest);

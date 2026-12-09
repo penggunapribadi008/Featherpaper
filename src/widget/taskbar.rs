@@ -266,7 +266,7 @@ fn new_abd() -> APPBARDATA {
 /// Sembunyikan taskbar asli: nyalakan auto-hide (supaya ruang kerja dibebaskan) lalu sembunyikan jendelanya.
 /// Keadaan semula disimpan di `%APPDATA%\Featherpaper\taskbar-state.txt`.
 pub unsafe fn hide_taskbar() -> Result<(), String> {
-    if GetSystemMetrics(SM_CMONITORS) != 1 { return Err("Mode pengganti saat ini hanya mendukung satu monitor".into()); }
+    if !crate::dock_all_ready() { return Err("Menunggu Dock pada semua monitor siap".into()); }
     let trays=tray_windows();
     if trays.is_empty() { return Err("taskbar Explorer tidak ditemukan".into()); }
     let mut d = new_abd();
@@ -342,13 +342,23 @@ pub unsafe fn refresh_reserve(hwnd: HWND) {
 }
 /// Reapply after Explorer recreation; do not continually fight a visible native Start/quick panel.
 pub unsafe fn tick(hwnd: HWND) {
-    if !HIDDEN_BY_US.load(Ordering::Relaxed) { return; }
-    if GetSystemMetrics(SM_CMONITORS)!=1 { cleanup(hwnd); crate::DOCK_FULL.store(false,Ordering::Relaxed); return; }
-    if let Some(tray)=tray_windows().first().copied() {
-        if TRAY_HWND.load(Ordering::Relaxed)!=tray.0 as isize {
-            APPBAR_ON.store(false,Ordering::Relaxed);
-            if hide_taskbar().is_ok() { refresh_reserve(hwnd); }
+    if !crate::dock_is_primary() {
+        let actual=marker().exists();
+        if crate::DOCK_FULL.swap(actual,Ordering::Relaxed)!=actual {
+            if !actual {reserve(hwnd,false,0);}
+            crate::post_dock_event("dock-shell-changed");
         }
+        return;
+    }
+    if !HIDDEN_BY_US.load(Ordering::Relaxed) {return;}
+    if !crate::dock_all_ready() {
+        cleanup(hwnd);crate::DOCK_FULL.store(false,Ordering::Relaxed);
+        crate::post_dock_event("dock-shell-changed");return;
+    }
+    let trays=tray_windows();
+    // Explorer can recreate a secondary taskbar or show it after a settings change.
+    if trays.iter().any(|w|IsWindowVisible(*w).as_bool()) {
+        if hide_taskbar().is_ok() {refresh_reserve(hwnd);}
     }
 }
 
@@ -461,11 +471,12 @@ pub unsafe fn call(hwnd: HWND, req: &Value) -> Result<Value, String> {
         "taskbar" => {
             let hide = req.get("hide").and_then(|v| v.as_bool()).unwrap_or(false);
             if hide {
-                hide_taskbar()?;
+                if crate::dock_is_primary() {hide_taskbar()?;}
+                else if !marker().exists() {return Err("Menunggu taskbar utama disembunyikan".into());}
                 crate::DOCK_FULL.store(true, Ordering::Relaxed);
             } else {
                 crate::DOCK_FULL.store(false, Ordering::Relaxed);
-                restore_taskbar();
+                if crate::dock_is_primary() {restore_taskbar();}
                 reserve(hwnd, false, 0);
             }
             Ok(json!({}))
