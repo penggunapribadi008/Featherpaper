@@ -77,3 +77,13 @@ body.liquid-hidden #glass{background:rgba(180,200,240,.15);border-color:transpar
 
 /* Compact fallback only for unusually narrow monitor / demo surfaces. */
 html.narrow-dock #wrap{padding-left:5px;padding-right:5px;gap:3px}html.narrow-dock #wrap .dock-left,html.narrow-dock #wrap .dock-right{gap:2px;padding:0 3px}html.narrow-dock .dock-left .control{width:27px}html.narrow-dock .dock-left .control svg{width:21px;height:21px}html.narrow-dock .dock-right .control{width:20px}html.narrow-dock .dock-right .control svg,html.narrow-dock .dock-right .quick-group svg{width:14px;height:14px}html.narrow-dock .dock-right .quick-group{width:auto;gap:2px;padding:0 2px}html.narrow-dock .dock-right .clock{min-width:43px;padding:2px}html.narrow-dock .dock-right .clock strong{font-size:12px}html.narrow-dock .dock-right .clock small{font-size:9px}html.narrow-dock .dock-overflow{width:14px}
+
+/* 1.1.8: crisp vector tray; single soft glass surface, no contrasting rim. */
+#wrap #glass{border:0;box-shadow:none;background:linear-gradient(155deg,rgba(220,235,255,.15),rgba(153,179,221,.035) 42%,rgba(0,0,0,.08)),var(--glass);backdrop-filter:blur(20px) saturate(1.15)}
+#wrap .dock-right .control{width:34px;height:46px;padding:0;color:var(--ink)}
+#wrap .dock-right .control svg,#wrap .dock-right .quick-group svg{width:24px;height:24px;display:block;flex:none;shape-rendering:geometricPrecision;stroke-width:1.8}
+#wrap .dock-right .quick-group{width:auto;gap:4px;padding:0 5px;display:flex}
+#wrap .dock-left,#wrap .dock-right{border-color:rgba(160,175,200,.10)}
+#wrap .control:active,#wrap .clock:active{background:var(--hover)}
+body.liquid-hidden #wrap #glass{backdrop-filter:none;background:rgba(180,200,240,.15);box-shadow:none}
+html.narrow-dock #wrap .dock-right .control{width:23px}html.narrow-dock #wrap .dock-right .control svg,html.narrow-dock #wrap .dock-right .quick-group svg{width:17px;height:17px}html.narrow-dock #wrap .dock-right .quick-group{width:auto;gap:2px;padding:0 2px}

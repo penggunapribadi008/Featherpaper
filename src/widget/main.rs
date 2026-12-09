@@ -622,7 +622,9 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
             };
         }
     }
-    let _ = MoveWindow(hwnd, x, y, pw, ph, true);
+    if (r.left,r.top,r.right-r.left,r.bottom-r.top) != (x,y,pw,ph) {
+        let _ = MoveWindow(hwnd, x, y, pw, ph, true);
+    }
 }
 
 /// Only the built-in dock may resize its native popup frame or change the shell.
@@ -644,8 +646,7 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let pw = n("popW",3000).min(w); let ph = n("popH",1400).min(h-bh);
     if w < 60 || h < 30 || bw < 60 || bh < 30 { return Err("ukuran dock tidak valid".into()); }
     place_window(hwnd,w,h,1,n("margin",60));
-    // Keep the host transparent even when the animation envelope is rectangular.
-    set_blur(hwnd, false);
+    // Alpha composition is configured at window creation; do not reset DWM on every click.
     let mut rc = RECT::default(); GetClientRect(hwnd,&mut rc).map_err(|e| e.to_string())?;
     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
     let px = |x: i32| (x as f32*scale).round() as i32;
@@ -660,7 +661,8 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     } else if liquid {
         CreateRectRgn((left-px(12)).max(0),bar_bottom-px(bh), (left+px(bw+12)).min(rc.right)+1,rc.bottom+1)
     } else {
-        CreateRoundRectRgn(left,bar_bottom-px(bh),left+px(bw)+1,bar_bottom+1,px(bh),px(bh))
+        // Leave the smooth capsule outline to WebView alpha instead of a hard GDI ellipse.
+        CreateRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right),bar_bottom)
     };
     if bar.is_invalid() { return Err("region dock gagal".into()); }
     if pw>0 && ph>0 {
@@ -1194,6 +1196,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         // Sudut membulat (Windows 11; di Windows 10 diabaikan). 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = bulat.
         let pref: i32 = if name == "dock" { 1 } else { 2 };
+        if name == "dock" {
+            let no_border: u32 = 0xffff_fffe; // DWMWA_COLOR_NONE
+            let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(34),
+                &no_border as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32);
+        }
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWINDOWATTRIBUTE(33),

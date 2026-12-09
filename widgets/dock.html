@@ -84,7 +84,7 @@
       fp.call("list", { path: "Dock" }).then(function (r) {
         var f = (r.entries || []).filter(function (e) { return e.name === "dock.json"; })[0];
         var m = f ? f.mtime : 0;
-        if (m && m !== lastMtime) { lastMtime = m; return load().then(render); }
+        if (m && m !== lastMtime) { lastMtime = m; var before=JSON.stringify(st); return load().then(function(){if(JSON.stringify(st)!==before)render();}); }
       }).catch(function () {});
     }, 1500);
   }
@@ -143,7 +143,7 @@
       img.onload = function () { box.innerHTML = ""; box.appendChild(img); };
       img.src = url;
     }
-    if (iconUrl[it.p]) { use(iconUrl[it.p]); return; }
+    if (iconUrl[it.p]) { box.replaceChildren();var cached=new Image();cached.src=iconUrl[it.p];cached.alt="";box.appendChild(cached);return; }
     // Ikon diminta 256 px (ukuran terbesar shell) lalu diperkecil halus oleh browser: tajam di layar HiDPI dan saat membesar.
     fp.call("icon", { target: it.p, size: 256 }).then(function (r) {
       if (r && r.abs) { iconUrl[it.p] = fileUrl(r.abs); use(iconUrl[it.p]); }
@@ -154,7 +154,8 @@
   function groups() {
     var pinned = st.items.map(function () { return []; }), un = Object.create(null), keys = [];
     wins.forEach(function (w) {
-      var idx=w.pinPath!==undefined?st.items.findIndex(function(i){return i.p===w.pinPath;}):previewing?w.pin:-1;
+      var idx=w.pinPath!==undefined?st.items.findIndex(function(i){return i.p===w.pinPath;}):-1;
+      if(idx<0 && w.e) idx=st.items.findIndex(function(i){return (i.target||i.p).toLowerCase()===w.e.toLowerCase();});
       if(idx>=0&&pinned[idx]) {pinned[idx].push(w);return;}
       var k = w.e || ("h" + w.h);
       if (!un[k]) { un[k] = { key: k, exe: w.e, wins: [] }; keys.push(k); if (order[k] == null) order[k] = ++orderN; }
@@ -230,9 +231,9 @@
   function openPanel(title,sub,width,height){
     if(panel&&panel.cancel)panel.cancel({id:0});panel={width:width,height:height,anchor:(title==="Mulai"||title==="Cari")?0:lastAnchor};if(hiddenDock)setDockHidden(false);clearTimeout(hideTimer);$("popup").dataset.kind=title;$("popTitle").textContent=title;$("popSub").textContent=sub||"";$("popBody").replaceChildren();$("popup").hidden=false;layout();return $("popBody");
   }
-  function closePanel(){if(!panel)return;var old=panel;panel=null;if(old.cancel)old.cancel({id:0});$("popup").hidden=true;render();scheduleHide();}
+  function closePanel(){if(!panel)return;var old=panel;panel=null;if(old.cancel)old.cancel({id:0});$("popup").hidden=true; if(grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();}
   function togglePanel(title,fn){if(panel && $("popTitle").textContent===title){closePanel();return;}fn();}
-  $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});window.addEventListener("blur",function(){if(!previewing)closePanel();});
+  $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});window.addEventListener("blur",function(){if(!previewing)setTimeout(function(){if(!document.hasFocus()&&!pointerInside)closePanel();},180);});
   function line(body,label,sub,fn,icon){var b=el("button","pop-row");if(icon)b.appendChild(el("span","row-icon",glyph(icon)));var d=el("span","row-label");var main=el("strong");main.textContent=label;d.appendChild(main);if(sub){var small=el("small");small.textContent=sub;d.appendChild(small);}b.appendChild(d);b.onclick=fn;body.appendChild(b);return b;}
   function windowPanel(ws){var b=openPanel("Jendela terbuka",ws.length+" jendela",350,Math.min(360,65+ws.length*52));ws.forEach(function(w){var r=el("div","window-row window-card");b.appendChild(r);var ico=el("div","launcher-icon");setIcon(ico,{p:w.e||"",n:w.t});r.append(ico);line(r,w.t,w.m?"Diminimalkan":w.a?"Aktif":"Terbuka",function(){closePanel();action("winact",{h:w.h,mode:"focus"});});var x=el("button","control","×");x.title="Tutup jendela";x.onclick=function(){closePanel();action("winclose",{h:w.h});};r.appendChild(x);});}
   function launcher(focus){var title=focus?"Cari":"Mulai";togglePanel(title,function(){var b=openPanel(title,"",350,435),input=el("input","search-field");input.placeholder="Cari aplikasi...";input.setAttribute("aria-label","Cari aplikasi");b.append(input);var heading=el("div","section-label");heading.textContent="Aplikasi disematkan";b.append(heading);var results=el("div","results app-grid");b.append(results);var footer=el("div","pop-footer");b.append(footer);var all=false;line(footer,"Semua aplikasi","",function(){all=!all;draw();},"start");line(footer,"Daya","Kunci, keluar, restart, shutdown",powerPanel,"power");
@@ -272,7 +273,7 @@
     grp = groups();
     lastStruct = grp.un.map(function (x) { return x.key; }).join("|");
     document.documentElement.dataset.theme=st.cfg.theme||"auto";
-    var scrollX=row.scrollLeft;chrome(); row.innerHTML = "";
+    var scrollX=row.scrollLeft;if(!$("dockClock"))chrome(); row.innerHTML = "";
     if (!st.items.length && !grp.un.length) row.appendChild(el("div", "empty", "Sematkan aplikasi"));
     st.items.forEach(function (it, i) {
       var label = it.n || nameOf(it.p);
@@ -344,8 +345,8 @@
     ownMenu(items).then(function (r) {
       busy = false;
       if (winActions(gp.wins, r.id)) return;
-      if (r.id === 20 && gp.exe && !st.items.some(function (x) { return x.p.toLowerCase() === gp.exe; })) {
-        addPaths([gp.exe]);
+      if (r.id === 20 && gp.exe) {
+        addPaths([gp.exe],gp.key);
       }
     }).catch(function () { busy = false; });
   }
@@ -354,7 +355,7 @@
     var ws = grp.pinned[i] || [];
     var items = [];
     winItems(ws, items);
-    items.push({ id: 1, label: ws.length ? "Buka jendela baru" : "Buka" }, { id: 2, label: "Tampilkan lokasi file" }, { sep: true }, { id: 3, label: "Hapus dari Dock" });
+    items.push({ id: 1, label: ws.length ? "Buka jendela baru" : "Buka" }, { id: 2, label: "Tampilkan lokasi file" }, { sep: true }, { id: 3, label: "Lepas sematan (Unpin)" });
     if (i > 0) items.push({ id: 4, label: "Pindah ke kiri" });
     if (i < st.items.length - 1) items.push({ id: 5, label: "Pindah ke kanan" });
     if (ws.length) { items.push({ sep: true }); closeItems(ws, items); }
@@ -411,9 +412,10 @@
   });
 
   /* ---- seret berkas ke Dock ---- */
-  function addPaths(paths) {
-    return Promise.all(paths.map(function(p){return fp.call("dockPin",{target:p}).then(function(r){return {p:r.path,n:nameOf(p),target:p};}).catch(function(){return {p:p,n:nameOf(p),target:p};});})).then(function(items){
-      var added=0; items.forEach(function(it){if(!st.items.some(function(x){return x.p.toLowerCase()===it.p.toLowerCase() || (x.target||x.p).toLowerCase()===it.target.toLowerCase();})){st.items.push(it);added++;}});if(added){save();render();}
+  function addPaths(paths, runningKey) {
+    var current=Array.from($("row").querySelectorAll(".it")).map(appKey);
+    return Promise.all(paths.map(function(p){return previewing?Promise.resolve({p:p,n:nameOf(p),target:p}):fp.call("dockPin",{target:p}).then(function(r){return {p:r.path,n:nameOf(p),target:p};}).catch(function(e){toast("Gagal menyematkan: "+e.message);return null;});})).then(function(items){
+      var added=0; items.filter(Boolean).forEach(function(it){if(!st.items.some(function(x){return x.p.toLowerCase()===it.p.toLowerCase() || (x.target||x.p).toLowerCase()===it.target.toLowerCase();})){st.items.push(it);added++;if(runningKey){var k="pin:"+it.p.toLowerCase();current=current.map(function(x){return x==="run:"+runningKey?k:x;});st.cfg.appOrder=current;}}});if(added){save();render();toast("Aplikasi disematkan ke Dock");}
     });
   }
   function handleDropped(list) { return addPaths(list.map(function(x){return x.path;})); }
@@ -435,7 +437,7 @@
     previewing=true;limits={w:Math.max(420,window.innerWidth),h:Math.max(520,window.innerHeight)};
     if(!fp.preview)document.documentElement.classList.add("dock-demo");
     st.items=[{p:"demo:explorer",n:"Explorer"},{p:"demo:edge",n:"Edge"},{p:"demo:store",n:"Store"},{p:"demo:discord",n:"Discord"},{p:"demo:music",n:"Music"}];
-    wins=[{h:1,t:"Documents — Explorer",e:"demo:explorer",pin:0,a:true,m:false},{h:2,t:"Downloads — Explorer",e:"demo:explorer",pin:0,a:false,m:false},{h:3,t:"Browser",e:"demo:edge",pin:1,a:false,m:false}];render();
+    wins=[{h:1,t:"Documents — Explorer",e:"demo:explorer",pin:0,a:true,m:false},{h:2,t:"Downloads — Explorer",e:"demo:explorer",pin:0,a:false,m:false},{h:3,t:"Browser",e:"demo:edge",pin:1,a:false,m:false},{h:4,t:"Terminal",e:"demo:terminal",a:false,m:false}];render();
     if(!fp.preview)window.addEventListener("resize",function(){limits={w:Math.max(420,innerWidth),h:Math.max(520,innerHeight)};layout();});
     scheduleHide();
   } else {

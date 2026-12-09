@@ -1,0 +1,8 @@
+# 1.1.8 — Dock polish
+- Larger vector status icons (24 CSS px; narrow layout 17 px), single translucent glass surface, remove contrasting CSS border and inset highlight.
+- Disable DWM border for Dock on supported Windows; let CSS alpha draw the capsule instead of a hard GDI rounded clip. Non-liquid visible dock uses a rectangular hit region, including transparent corners. Native blur remains disabled to avoid previous rectangular artifacts; CSS backdrop filter does not blur other desktop windows through WebView2.
+- Keep chrome and app nodes when a popup closes without structural changes; reuse cached images directly; avoid re-render after unchanged config reload. Avoid repeated native composition calls and no-op MoveWindow. Delay blur dismissal while pointer is inside.
+- Pin running applications with the existing dockPin shortcut bridge; match executable target immediately and retain order. Failed pin is reported, not silently added. Unpin keeps running app visible. Existing source files remain untouched.
+- Other panel layouts and widgets unchanged. Hidden tray integration is unchanged from 1.1.7.
+
+Tests: Chromium 1366x768 and narrow 420x600; six panel open/close; centered start/search; auto-hide/reveal; no JS errors; DOM identity preserved after panel close; mock running app pin/unpin; drag reorder; power confirmation and Wi-Fi/Bluetooth/audio panel navigation. Native Windows build, DWM, actual shortcut creation and hardware integration not tested (no Rust compiler/Windows runtime here). CSS backdrop blur is not guaranteed to sample actual desktop contents. Flickering and edge artifacts need Windows verification.
