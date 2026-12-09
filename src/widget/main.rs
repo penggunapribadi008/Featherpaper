@@ -55,6 +55,8 @@ mod bridge;
 mod icons;
 #[cfg(feature = "taskbar")]
 mod taskbar;
+#[cfg(feature = "lnk")]
+mod lnk;
 
 static NAME: OnceLock<String> = OnceLock::new();
 /// Mode wallpaper: HWND jendela wall milik engine (0 = mode widget biasa).
@@ -102,6 +104,20 @@ static BLUR_ALLOWED: AtomicBool = AtomicBool::new(false);
 static DOCK_FULL: AtomicBool = AtomicBool::new(false);
 /// Posisi asli widget ringkas (Rak mini) sebelum membesar; dipakai untuk kembali saat mengecil dan untuk save_pos.
 static SAVED_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+/// Posisi jendela persis setelah Rak mini membesar. Selisihnya dengan posisi sekarang = seberapa jauh pengguna
+/// menggeser rak yang sedang terbuka; selisih itu ikut diterapkan ke tile saat rak ditutup.
+static EXP_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+/// Posisi tile Rak mini untuk `r` (posisi jendela sekarang): posisi tile semula digeser sejauh rak digeser.
+fn tile_pos(r: &RECT) -> (i32, i32) {
+    let saved = SAVED_POS.lock().ok().and_then(|g| *g);
+    let exp = EXP_POS.lock().ok().and_then(|g| *g);
+    match (saved, exp) {
+        (Some((sx, sy)), Some((ex, ey))) => (sx + (r.left - ex), sy + (r.top - ey)),
+        (Some(p), None) => p,
+        _ => (r.left, r.top),
+    }
+}
 static PREVIEW_OUT: OnceLock<PathBuf> = OnceLock::new();
 static PREVIEW_TICKS: AtomicU32 = AtomicU32::new(0);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -154,7 +170,7 @@ unsafe fn save_pos(hwnd: HWND) {
     if GetWindowRect(hwnd, &mut r).is_ok() {
         let _ = std::fs::create_dir_all(data_root());
         // Kalau widget ringkas sedang membesar, simpan posisi tile aslinya, bukan posisi panel.
-        let (x, y) = SAVED_POS.lock().ok().and_then(|g| *g).unwrap_or((r.left, r.top));
+        let (x, y) = tile_pos(&r);
         let _ = std::fs::write(pos_file(), format!("{x},{y}"));
     }
 }
@@ -537,12 +553,26 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
     }
     let (mut x, mut y) = (r.left, r.top);
     if mode == 4 {
-        // Mengecil: kembali ke posisi tile sebelum membesar.
-        if let Ok(mut g) = SAVED_POS.lock() {
-            if let Some((sx, sy)) = g.take() {
-                x = sx;
-                y = sy;
+        // Mengecil: tile kembali ke posisi semula, digeser sejauh rak digeser pengguna saat terbuka.
+        let (tx, ty) = tile_pos(&r);
+        let had = SAVED_POS.lock().ok().map_or(false, |g| g.is_some());
+        if had {
+            x = tx;
+            y = ty;
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO::default();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let wa = mi.rcWork;
+                x = x.min(wa.right - pw).max(wa.left); // tile tidak boleh keluar dari layar
+                y = y.min(wa.bottom - ph).max(wa.top);
             }
+        }
+        if let Ok(mut g) = SAVED_POS.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = EXP_POS.lock() {
+            *g = None;
         }
     } else if mode == 3 {
         // Membesar: tile tetap di sudut kiri-atasnya, tetapi panel digeser supaya tidak keluar dari area kerja monitor.
@@ -570,6 +600,9 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
             }
             x = x.max(wa.left);
             y = y.max(wa.top);
+        }
+        if let Ok(mut g) = EXP_POS.lock() {
+            *g = Some((x, y));
         }
     } else if mode != 0 {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);

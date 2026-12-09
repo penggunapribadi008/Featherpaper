@@ -60,7 +60,13 @@
   function loadCfg() {
     try { var t = JSON.parse(localStorage.getItem(LS)); if (t) { var m = Object.assign({}, cfg.mini, t.mini || {}); cfg = Object.assign(cfg, t); cfg.mini = m; } } catch (e) {}
   }
-  function saveCfg() { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch (e) {} }
+  var lastLabel;
+  // Nama rak juga ditulis ke berkas kecil di folder datanya, supaya daftar widget di aplikasi Featherpaper memakai nama yang sama.
+  function syncLabel() { fp.call("write", { path: DATA + "/.label.txt", text: cfg.label || "" }).catch(function () {}); }
+  function saveCfg() {
+    try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch (e) {}
+    if (cfg.label !== lastLabel) { lastLabel = cfg.label; syncLabel(); }
+  }
   function label() { return cfg.label || DEFAULT_LABEL; }
   function boardPath(name) { return DATA + "/" + (name || cfg.board); }
   function tileSize() { return TILES[cfg.tile] || TILES.m; }
@@ -303,27 +309,34 @@
 
   /* ---- mode ringkas: tile persegi, klik untuk membuka ---- */
   function resizeTile() { var s = tileSize(); return fp.call("resize", { w: s, h: s, place: "collapse" }).catch(function () {}); }
-  // Buka/tutup rak tanpa animasi: matikan semua transisi sebentar saat keadaan berganti.
-  var snapTimer = null;
-  function snap() {
-    var w = $("wrap"); w.classList.add("snap");
-    clearTimeout(snapTimer); snapTimer = setTimeout(function () { w.classList.remove("snap"); }, 500);
+  // Buka/tutup rak: tanpa animasi dan tanpa kedip. Isi disembunyikan (kelas swap) selama jendela berubah ukuran,
+  // lalu ditampilkan lagi setelah ukuran baru benar-benar terpasang. Urutan: ubah ukuran dulu, baru ganti isi.
+  var swapT = null;
+  function swapOn() { clearTimeout(swapT); $("wrap").classList.add("snap", "swap"); }
+  function swapOff() {
+    clearTimeout(swapT);
+    swapT = setTimeout(function () {
+      var w = $("wrap"); w.classList.remove("swap");
+      swapT = setTimeout(function () { w.classList.remove("snap"); }, 150);
+    }, 90);
   }
+  function noop() {}
   function expand() {
     if (MODE !== "mini" || !collapsed) return;
-    snap();
-    collapsed = false; $("wrap").classList.remove("collapsed");
+    collapsed = false; swapOn();
     var w = WINS[cfg.win] || WINS.s;
-    fp.call("blur", { on: true }).catch(function () {});                  // kaca kembali saat rak terbuka
-    fp.call("resize", { w: w[0], h: w[1], place: "expand" }).catch(function () {});
-    loadItems();
+    fp.call("resize", { w: w[0], h: w[1], place: "expand" }).catch(noop).then(function () {
+      fp.call("blur", { on: true }).catch(noop);                            // kaca kembali saat rak terbuka
+      $("wrap").classList.remove("collapsed");
+      return loadItems();
+    }).then(swapOff, swapOff);
   }
   function collapse() {
     if (MODE !== "mini" || collapsed) return;
-    snap();
-    collapsed = true; hideCtx(); draft = null; $("panel").classList.remove("show"); $("wrap").classList.add("collapsed");
-    fp.call("blur", { on: false }).catch(function () {});                 // tile kecil tanpa efek kaca
-    resizeTile();
+    collapsed = true; swapOn(); hideCtx(); draft = null; $("panel").classList.remove("show");
+    $("wrap").classList.add("collapsed");
+    fp.call("blur", { on: false }).catch(noop);                             // tile kecil tanpa efek kaca
+    resizeTile().then(function () { renderTile(); swapOff(); }, swapOff);   // tile kembali ke tempatnya (atau tempat baru kalau rak digeser)
   }
   if (MODE === "mini") {
     $("wrap").classList.add("collapsed");
@@ -375,8 +388,12 @@
       .catch(function (e) { toast("Gagal: " + e.message); render(); });
   }
   function renameItem(it) {
-    ask("Ganti nama", it.name, "Simpan").then(function (name) {
-      if (!name || name === it.name) return;
+    var ext = extOf(it.name), keepExt = !it.dir && (ext === "lnk" || ext === "url");
+    ask("Ganti nama", displayName(it), "Simpan").then(function (name) {
+      if (!name) return;
+      // Pintasan: nama dibuat tanpa ekstensi dan ekstensi aslinya selalu ditambahkan lagi (tanpa ini berkas jadi rusak/kosong).
+      if (keepExt) name = name.replace(/\.(lnk|url)$/i, "").trim() + "." + ext;
+      if (!name || name === it.name || name === "." + ext) return;
       return fp.call("rename", { path: boardPath() + "/" + it.name, name: name }).then(loadItems);
     }).catch(function (e) { toast("Gagal: " + e.message); });
   }
@@ -443,13 +460,13 @@
   function report(r) {
     var n = (r.moved || []).length, f = (r.failed || []).length;
     if (MODE === "mini" && collapsed) { pulse(n > 0 && f === 0); return; }   // tanpa teks; pesan perkenalan menunggu sampai rak dibuka
-    if (!n && !f) { toast("Tidak ada berkas yang bisa dipindahkan."); return; }
-    var msg = n + " item dipindahkan ke " + cfg.board + (f ? ", " + f + " gagal" : "") + ".";
-    if (!cfg.noticed) { msg += " File asli dipindahkan dari lokasi lamanya. Seret item ke luar rak untuk mengeluarkannya lagi."; cfg.noticed = true; saveCfg(); toast(msg, 7000); }
+    if (!n && !f) { toast("Tidak ada berkas yang bisa dimasukkan."); return; }
+    var msg = n + " item dimasukkan ke " + cfg.board + (f ? ", " + f + " gagal" : "") + ".";
+    if (!cfg.noticed) { msg += " Aplikasi (.exe) menjadi pintasan, file aslinya tidak dipindahkan. File lain dipindahkan ke rak; seret ke luar rak untuk mengeluarkannya lagi."; cfg.noticed = true; saveCfg(); toast(msg, 7000); }
     else toast(msg);
   }
   function runImport(fn) {
-    toast("Memindahkan...", 60000);
+    toast("Memasukkan...", 60000);
     fn().then(function (r) { report(r); return loadItems(); }).catch(function (e) { if (MODE === "mini" && collapsed) pulse(false); else toast("Gagal: " + e.message); });
   }
   var depth = 0, wrap = $("wrap");
@@ -576,6 +593,7 @@
   $("pCancel").onclick = closePanel;
 
   loadCfg();
+  lastLabel = cfg.label; syncLabel();                  // nama rak yang sudah ada ikut terbaca oleh aplikasi
   document.body.classList.toggle("locked", !!cfg.locked);
   fp.bind();
   fp.setTint(cfg.tint == null ? fp.defaultTint : cfg.tint);

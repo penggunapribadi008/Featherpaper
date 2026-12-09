@@ -88,3 +88,5 @@ body.locked #gear, body.locked #close { visibility: hidden; pointer-events: none
 @keyframes rerr { 0% { box-shadow: 0 0 0 0 rgba(255,138,128,.85); } 100% { box-shadow: 0 0 0 5px rgba(255,138,128,0); } }
 /* Saat rak ditutup/dibuka: tanpa animasi apa pun (kelas snap dipasang sebentar oleh fp-rak.js). */
 .wrap.snap, .wrap.snap * { transition: none !important; animation: none !important; }
+/* Pergantian tile <-> rak terbuka: isi disembunyikan sampai jendela selesai berubah ukuran (tanpa kedip). */
+.wrap.swap { opacity: 0 !important; }
