@@ -286,7 +286,7 @@
         return t;
       }
       row("Animasi Dock, panel, dan Rak", "Nyalakan atau matikan animasi Featherpaper", toggle("animationEnabled", true));
-      row("Kecepatan animasi", "Durasi lebih pendek membuat gerakan lebih cepat", rng("animationDuration",200,1500,50,function(v){return v+" ms";}));
+      row("Kecepatan animasi", "Durasi Dock dibatasi 240 ms untuk stabilitas; panel dan Rak mengikuti pengaturan ini", rng("animationDuration",200,1500,50,function(v){return v+" ms";}));
       pg.appendChild(el("div", "sect", "Pengganti taskbar"));
       row("Tampilkan aplikasi yang sedang terbuka", "Titik di bawah ikon = terbuka; klik untuk menampilkan atau meminimalkan", toggle("showRunning", true));
       row("Sembunyikan taskbar Windows", "Semua monitor; taskbar asli kembali jika Dock tidak siap", toggle("hideTaskbar", false));

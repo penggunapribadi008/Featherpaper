@@ -222,3 +222,10 @@ html.narrow-dock .dock-popup[data-kind="Mulai"] .start-categories { grid-templat
 
 /* Native blur must align to the actual panel region, not a scaled HTML panel. */
 html.fp-native-glass .dock-popup:is(.panel-enter,.panel-exit) { animation:none!important; }
+
+/* 1.2.4: fixed tint-only capsule and panel. No blur anywhere in Dock. */
+#wrap #glass,#popup.dock-popup { backdrop-filter:none!important; -webkit-backdrop-filter:none!important; }
+#wrap #glass { box-shadow:inset 0 0 0 1px rgba(var(--border-rgb),.19),inset 0 1px 1px var(--specular-top); will-change:auto; transition:inset var(--anim-duration) var(--ease-liquid),border-radius var(--anim-duration) var(--ease-liquid),opacity var(--anim-duration) var(--ease-liquid); }
+#wrap>.dock-left,#wrap>.lane,#wrap>.dock-right,#wrap>.dock-overflow { will-change:auto; }
+@keyframes fp120-enter { from {opacity:0;} to {opacity:1;} }
+@keyframes fp120-exit { from {opacity:1;} to {opacity:0;} }

@@ -90,6 +90,10 @@ static DOCK_GAP: Mutex<Option<RECT>> = Mutex::new(None);
 static DOCK_IN_GAP: AtomicBool = AtomicBool::new(false);
 static DOCK_MANAGER_OPEN: AtomicBool = AtomicBool::new(false);
 static WIDGET_BLUR: AtomicBool = AtomicBool::new(false);
+static POSITION_LOCKED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static DOCK_REGION: Cell<Option<[i32; 13]>> = const { Cell::new(None) };
+}
 
 /// Toleransi (piksel) saat membandingkan ukuran jendela dengan ukuran monitor.
 const TOLERANCE: i32 = 2;
@@ -313,6 +317,9 @@ unsafe fn apply_round_region(hwnd: HWND) {
     if logical <= 0 { return; }
     let mut rc = RECT::default();
     if GetClientRect(hwnd, &mut rc).is_err() { ROUND_OK.store(false, Ordering::Relaxed); return; }
+    // The GDI region only trims invisible outer corners. Leave a few CSS pixels
+    // around the visible rounded curve so WebView2 antialiasing owns the edge.
+    let logical = if BLUR_ALLOWED.load(Ordering::Relaxed) { logical } else { (logical - 4).max(1) };
     let r = (logical as f32 * GetDpiForWindow(hwnd).max(96) as f32 / 96.0).round() as i32;
     let key = (rc.right, rc.bottom, r);
     if ROUND_SIZE.with(|last| last.get() == Some(key)) { return; }
@@ -669,7 +676,7 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) -> Re
         }
     }
     if (r.left,r.top,r.right-r.left,r.bottom-r.top) != (x,y,pw,ph) {
-        if let Err(e) = SetWindowPos(hwnd, HWND::default(), x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS) {
+        if let Err(e) = SetWindowPos(hwnd, HWND::default(), x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE) {
             if let Ok(mut g) = SAVED_POS.lock() { *g = old_saved; }
             if let Ok(mut g) = EXP_POS.lock() { *g = old_exp; }
             return Err(e.to_string());
@@ -794,8 +801,8 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let pw = n("popW",3000).min(w); let ph = n("popH",1400).min(h-bh);
     let min_h=if req["strip"].as_bool()==Some(true) && req["liquid"].as_bool()==Some(true){8}else{30};
     if w < 60 || h < min_h || bw < 60 || bh < min_h { return Err("ukuran dock tidak valid".into()); }
-    // Avoid showing the old full-window backdrop while the new region is installed.
-    backdrop::set(hwnd,[None,None]);
+    // Dock has a fixed tint-only composition policy, set at creation.
+    // Never change the DWM policy during ordinary frame updates.
     place_window(hwnd,w,h,1,n("margin",60))?;
     // Alpha composition is configured at window creation; do not reset DWM on every click.
     let mut rc = RECT::default(); GetClientRect(hwnd,&mut rc).map_err(|e| e.to_string())?;
@@ -804,8 +811,6 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let left = (rc.right-px(bw))/2;
     let liquid = req.get("liquid").and_then(|v|v.as_bool()).unwrap_or(false);
     let strip = liquid && req.get("strip").and_then(|v|v.as_bool()).unwrap_or(false);
-    let blur_allowed = BLUR_ALLOWED.load(Ordering::Relaxed);
-    let blur = blur_allowed && req["blur"].as_bool().unwrap_or(false) && !strip;
     let moving = req["moving"].as_bool().unwrap_or(false);
     let offset = n("barOffset",60);
     let bar_bottom = rc.bottom-px(offset);
@@ -814,40 +819,34 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
             left, right: left + px(bw), top: bar_bottom, bottom: rc.bottom,
         });
     }
-    // Input and the composition visuals share these client-space bounds.
-    let bar = if strip {
-        CreateRectRgn((left-px(bw*17/100)).max(0),rc.bottom-px(8),(left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
-    } else if liquid && moving {
-        CreateRectRgn((left-px(bw*17/100)).max(0),bar_bottom-px(bh), (left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
-    } else {
-        let diameter = 2 * px((bh as f32 * 0.44).round() as i32);
-        CreateRoundRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right)+1,bar_bottom+1,diameter,diameter)
-    };
-    if bar.is_invalid() { return Err("region dock gagal".into()); }
-    let mut popup_shape = None;
-    if pw>0 && ph>0 {
-        let shift = req.get("popX").and_then(|v|v.as_i64()).unwrap_or(0).clamp(-1500,1500) as i32;
-        let x = ((rc.right-px(pw))/2+px(shift)).clamp(0,(rc.right-px(pw)).max(0));
-        let pop_bottom=bar_bottom-px(bh+10);
-        let pop_top=(pop_bottom-px(ph)).max(0);
-        let diameter = 2 * px(n("popRadius",30));
-        let pop = CreateRoundRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1,diameter,diameter);
-        popup_shape = Some(backdrop::Shape {
-            rect: RECT {left:x,top:pop_top,right:x+px(pw),bottom:pop_bottom},
-            radius:px(n("popRadius",30)),
-        });
-        if pop.is_invalid() { let _ = DeleteObject(bar); return Err("region panel gagal dibuat".into()); }
-        let _ = CombineRgn(bar,bar,pop,RGN_OR);
-        let _ = DeleteObject(pop);
+    // Cache the actual client-space geometry, not merely the JS request.
+    // Identical shell/panel refreshes must not invalidate the entire HWND.
+    let shift = req.get("popX").and_then(|v|v.as_i64()).unwrap_or(0).clamp(-1500,1500) as i32;
+    let pop_radius = n("popRadius",30);
+    let key = [rc.right,rc.bottom,px(bw),px(bh),px(pw),px(ph),px(shift),px(offset),px(pop_radius),liquid as i32,strip as i32,moving as i32,GetDpiForWindow(hwnd) as i32];
+    if !DOCK_REGION.with(|old| old.get() == Some(key)) {
+        let bar = if strip {
+            CreateRectRgn((left-px(bw*17/100)).max(0),rc.bottom-px(8),(left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
+        } else if liquid && moving {
+            CreateRectRgn((left-px(bw*17/100)).max(0),bar_bottom-px(bh), (left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
+        } else {
+            let diameter = 2 * px(((bh as f32 * 0.44).round() as i32 - 4).max(1));
+            CreateRoundRectRgn(left.max(0),bar_bottom-px(bh), (left+px(bw)).min(rc.right)+1,bar_bottom+1,diameter,diameter)
+        };
+        if bar.is_invalid() { return Err("region dock gagal".into()); }
+        if pw>0 && ph>0 {
+            let x = ((rc.right-px(pw))/2+px(shift)).clamp(0,(rc.right-px(pw)).max(0));
+            let pop_bottom=bar_bottom-px(bh+10);
+            let pop_top=(pop_bottom-px(ph)).max(0);
+            let diameter = 2 * px((pop_radius - 4).max(1));
+            let pop = CreateRoundRectRgn(x,pop_top,x+px(pw)+1,pop_bottom+1,diameter,diameter);
+            if pop.is_invalid() { let _ = DeleteObject(bar); return Err("region panel gagal dibuat".into()); }
+            let _ = CombineRgn(bar,bar,pop,RGN_OR);
+            let _ = DeleteObject(pop);
+        }
+        if SetWindowRgn(hwnd,bar,true) == 0 { let _ = DeleteObject(bar); return Err("region dock gagal diterapkan".into()); }
+        DOCK_REGION.with(|old| old.set(Some(key)));
     }
-    if SetWindowRgn(hwnd,bar,true) == 0 { let _ = DeleteObject(bar); return Err("region dock gagal diterapkan".into()); }
-    let bar_shape = backdrop::Shape {
-        rect: RECT {left:left.max(0),top:bar_bottom-px(bh),right:(left+px(bw)).min(rc.right),bottom:bar_bottom},
-        radius:px((bh as f32 * 0.44).round() as i32),
-    };
-    // The animated expanded hit region is rectangular: never enable native
-    // backdrop on that temporary region. Restore it only on the final rounded union.
-    backdrop::set(hwnd, [(!moving && blur).then_some(bar_shape), popup_shape.filter(|_| !moving && !strip && blur_allowed && req["popBlur"].as_bool().unwrap_or(true))]);
     if GetPropW(hwnd, w!("FeatherpaperDockFrameReady")).0.is_null() {
         SetPropW(hwnd, w!("FeatherpaperDockFrameReady"), HANDLE(1usize as *mut _))
             .map_err(|e| format!("Gagal menandai Dock siap: {e}"))?;
@@ -932,7 +931,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
             _ => 0,
         };
         let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
-        let glass_resize = !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0;
+        let glass_resize = !is_dock() && BLUR_ALLOWED.load(Ordering::Relaxed) && ROUND_R.load(Ordering::Relaxed) > 0;
         if glass_resize { backdrop::pause(hwnd); }
         let resized = place_window(hwnd, w, h, mode, margin);
         if glass_resize {
@@ -1367,7 +1366,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let liquid_surface = base_name == "dock" || meta_content(&html_text, "fp-surface").as_deref() == Some("liquid");
-    let blur = glass && blur_enabled();
+    // Windows 10 accent blur can extend beyond SetWindowRgn. Prefer a true
+    // transparent tint there, never a fake capture or a second window.
+    // Dock is tint-only on all Windows versions for stable resizing.
+    let blur = glass && base_name != "dock" && windows_build() >= 22000 && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1619,8 +1621,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let text = take_pwstr(msg);
                         if PREVIEW.load(Ordering::Relaxed) {
                             // Pratinjau hanya menampilkan: semua pesan dari halaman diabaikan.
-                        } else if text == "drag" {
-                            let glass_drag = !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0;
+                        } else if text == "lock|1" || text == "lock|0" {
+                            POSITION_LOCKED.store(text == "lock|1", Ordering::Relaxed);
+                        } else if text == "drag" && !POSITION_LOCKED.load(Ordering::Relaxed) {
+                            let glass_drag = !is_dock() && BLUR_ALLOWED.load(Ordering::Relaxed) && ROUND_R.load(Ordering::Relaxed) > 0;
                             if glass_drag { backdrop::pause(hwnd); }
                             let _ = ReleaseCapture();
                             SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));

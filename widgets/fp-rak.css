@@ -71,7 +71,9 @@
 .lockbtn .lk-on, .lockc .lk-on { display: none; }
 body.locked .lockbtn .lk-on, body.locked .lockc .lk-on { display: block; }
 body.locked .lockbtn .lk-off, body.locked .lockc .lk-off { display: none; }
-body.locked #gear, body.locked #close { visibility: hidden; pointer-events: none; }
+/* Lock only the desktop position. Settings and close remain usable. */
+.lockbtn,.lockc { opacity:.68; flex:none; }
+body.locked .lockbtn,body.locked .lockc,.lockbtn:focus-visible,.lockc:focus-visible { opacity:1; color:var(--accent); }
 .lockc { position: absolute; top: 3px; right: 3px; width: 24px; height: 24px; border: 0; background: none; border-radius: 8px; color: var(--muted); opacity: 0; cursor: pointer; display: grid; place-items: center; padding: 0; z-index: 3; }
 .lockc:hover { opacity: 1; background: var(--chip-hover); color: #fff; }
 .lockc svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -104,3 +106,9 @@ html[data-motion="off"] .timg:is(.pulse, .shake) { animation: none; }
 
 /* Native 22px window clip also applies to custom-image mini tiles. */
 html.fp-liquid .wrap.collapsed { border-radius:22px; }
+
+.lockc { opacity:.68; }
+.lockbtn:hover,.lockc:hover { opacity:1; }
+html:not(.fp-native-glass) .wrap.collapsed.mini-glass { background:linear-gradient(165deg,rgba(var(--bg-glass-elevated-rgb),.82),rgba(var(--bg-glass-rgb),.72)); }
+
+body.locked .lockc,.lockc:hover,.lockc:focus-visible { background:var(--panel); }

@@ -3242,7 +3242,7 @@ impl App {
             });
             group(ui, "Widget", |ui| {
                 let mut blur = !cfg.glass_no_blur;
-                if setting_row(ui, "Blur pada widget kaca", "Matikan untuk menghemat GPU. Berlaku saat widget dijalankan ulang. Pilih dan nyalakan widget di tab Widget.", &mut blur, true) {
+                if setting_row(ui, "Blur pada widget kaca", "Blur native hanya pada widget Windows 11. Windows 10 dan Dock menggunakan kaca transparan tanpa blur. Berlaku saat widget dijalankan ulang.", &mut blur, true) {
                     cfg.glass_no_blur = !blur;
                     changed = true;
                 }

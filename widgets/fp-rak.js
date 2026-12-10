@@ -196,7 +196,7 @@
     var img = cfg.tileNames ? Math.round(s * 0.6) : Math.round(s * 0.74);
     $("tile").style.setProperty("--timg", img + "px");
     $("wrap").classList.toggle("mini-glass",cfg.mini.kind !== "custom");
-    if (collapsed && !changingSize && fp.hasHost && !fp.preview) fp.call("blur",{on:cfg.mini.kind !== "custom"}).catch(function(){});
+    if (fp.blurOn && collapsed && !changingSize && fp.hasHost && !fp.preview) fp.call("blur",{on:cfg.mini.kind !== "custom"}).catch(function(){});
     mountTileImage($("timg"), cfg.mini);
     $("tname").style.display = cfg.tileNames ? "" : "none";
     $("tname").textContent = label();
@@ -219,6 +219,11 @@
   function render() {
     var body = $("body"), wrap = $("wrap");
     document.body.classList.toggle("locked", !!cfg.locked);
+    [$("lock"), $("lockc")].filter(Boolean).forEach(function(button) {
+      button.title = cfg.locked ? "Buka kunci posisi" : "Kunci posisi";
+      button.setAttribute("aria-label", button.title);
+      button.setAttribute("aria-pressed", String(!!cfg.locked));
+    });
     wrap.classList.toggle("nonames", !cfg.names);
     var win = WINS[cfg.win] || WINS.m, cols = cfg.cols || 4, cell = (win[0] - 36 - 4 * (cols - 1)) / cols;
     body.style.setProperty("--cols", String(cols));
@@ -354,7 +359,7 @@
       else renderTile();
       // Blur is independent of whether opening succeeds. It cannot block or
       // undo the resize, even if the compositor is unsupported.
-      fp.call("blur", {on:open || cfg.mini.kind !== "custom"}).catch(function(e){console.warn("Glass:",e);});
+      if (fp.blurOn) fp.call("blur", {on:open || cfg.mini.kind !== "custom"}).catch(function(e){console.warn("Glass:",e);});
     }).catch(function(e) {
       console.error("Rak mini resize:", e);
       if (collapsed) { $("tile").title = "Gagal membuka rak: " + e.message; pulse(false); }
@@ -389,9 +394,9 @@
 
   /* ---- kunci posisi ---- */
   function toggleLock() {
-    cfg.locked = !cfg.locked; saveCfg();
+    cfg.locked = !cfg.locked; if (draft) draft.locked = cfg.locked; saveCfg();
     document.body.classList.toggle("locked", cfg.locked);
-    if (cfg.locked && $("panel").classList.contains("show")) closePanel();
+    fp.post(cfg.locked ? "lock|1" : "lock|0");
     render();
   }
   $("lock").onclick = toggleLock;
@@ -399,7 +404,7 @@
   $("drag").addEventListener("contextmenu", function (e) {
     e.preventDefault();
     nativeMenu([{ id: 1, label: "Ganti nama rak..." }, { id: 2, label: cfg.locked ? "Buka kunci posisi" : "Kunci posisi" }]).then(function (id) {
-      if (id === 1 && !cfg.locked) renameRak(); else if (id === 2) toggleLock();
+      if (id === 1) renameRak(); else if (id === 2) toggleLock();
     });
   });
 
@@ -590,7 +595,6 @@
     b.appendChild(el("div", "note", "File yang kamu masukkan dipindahkan ke folder rak (Dokumen\\Featherpaper\\" + esc(DATA) + "\\" + esc(draft.board || "") + "). Seret item ke luar jendela rak untuk mengeluarkannya ke Desktop. Untuk rak tambahan, buka tab Widget di Featherpaper dan pilih \"+ Salinan\"."));
   }
   function openPanel() {
-    if (cfg.locked) return;
     draft = clone(cfg); buildPanel(); $("panel").classList.add("show"); render();
     animate($("panel"),true,180);
   }
@@ -621,6 +625,7 @@
   lastLabel = cfg.label; syncLabel();                  // nama rak yang sudah ada ikut terbaca oleh aplikasi
   document.body.classList.toggle("locked", !!cfg.locked);
   fp.bind();
+  fp.post(cfg.locked ? "lock|1" : "lock|0");
   function closeRack(fromHost) {
     if ($("close").disabled) return;
     $("close").disabled = true;

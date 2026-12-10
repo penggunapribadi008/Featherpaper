@@ -25,7 +25,7 @@
   }
   var fp = window.fp = {
     blurOn: blurOn,
-    defaultTint: liquid ? (blurOn ? 48 : 62) : blurOn ? 45 : 72,
+    defaultTint: liquid ? (blurOn ? 48 : 76) : blurOn ? 45 : 78,
     preview: preview,
     inst: (/^[A-Za-z0-9_-]*$/.test(q.get("inst") || "") ? (q.get("inst") || "") : ""),
     post: function (m) { if (preview) return; try { window.chrome.webview.postMessage(m); } catch (e) {} },
@@ -36,6 +36,30 @@
     bind: function (opts) {
       var top = document.getElementById("drag");
       if (top) {
+        if (!preview && !document.getElementById("lock") && !top.querySelector(".fp-position-lock")) {
+          var key = "featherpaper.position-lock:" + location.pathname + ":" + fp.inst;
+          var locked = false;
+          try { locked = localStorage.getItem(key) === "1"; } catch (_) {}
+          var lock = document.createElement("button");
+          lock.type = "button";
+          lock.className = "ib fp-position-lock nodrag";
+          function paintLock() {
+            document.body.classList.toggle("locked", locked);
+            lock.title = locked ? "Buka kunci posisi" : "Kunci posisi";
+            lock.setAttribute("aria-label", lock.title);
+            lock.setAttribute("aria-pressed", String(locked));
+            lock.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="' + (locked ? 'M8 11V8a4 4 0 0 1 8 0v3' : 'M8 11V8a4 4 0 0 1 7.5-2') + '"/></svg>';
+            fp.post(locked ? "lock|1" : "lock|0");
+          }
+          lock.onclick = function () {
+            locked = !locked;
+            try { localStorage.setItem(key, locked ? "1" : "0"); } catch (_) {}
+            paintLock();
+          };
+          var close = document.getElementById("close");
+          top.insertBefore(lock, close && close.parentNode === top ? close : null);
+          paintLock();
+        }
         top.addEventListener("mousedown", function (e) {
           if (e.button === 0 && !document.body.classList.contains("locked") && !e.target.closest("button,input,textarea,.nodrag")) fp.post("drag");
         });

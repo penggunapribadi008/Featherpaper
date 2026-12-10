@@ -88,3 +88,10 @@ html.fp-liquid .ib:hover, html.fp-liquid .pbtn:not(.warn) { color: var(--fg); }
 html.fp-liquid .pbtn.warn { color: var(--danger); }
 html.fp-liquid :is(.seg, .sw:not(.on)) { background: var(--chip); }
 html.fp-liquid .sw:not(.on)::after { background: var(--fg); }
+
+/* 1.2.4: let CSS render the antialiased edge, not the binary native region. */
+html.fp-liquid .wrap:not(.collapsed) { border-radius:22px; background-clip:padding-box; box-shadow:inset 0 0 0 1px rgba(var(--border-rgb),.19),inset 0 1px 1px var(--specular-top); }
+.fp-position-lock { flex:none; opacity:.68; }
+.fp-position-lock:hover,.fp-position-lock:focus-visible,.fp-position-lock[aria-pressed="true"] { opacity:1; }
+.fp-position-lock[aria-pressed="true"] { color:var(--accent); background:var(--chip); }
+body.locked #drag { cursor:default; }

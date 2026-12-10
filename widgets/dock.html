@@ -61,7 +61,7 @@
       },REDUCED?0:animationDuration());
     });
   }
-  function animationDuration(){return fpMotion.duration(st.cfg);}
+  function animationDuration(){return Math.min(240,fpMotion.duration(st.cfg));}
   var REDUCED = false, closingPanel=null, panelCloseTimer=0;
   function panelDuration(base) { return fpMotion.scaled(st.cfg,base); }
 
@@ -176,10 +176,14 @@
     $("popup").style.left="calc(50% + "+offset+"px)";
     $("popup").style.bottom=(height+10+(auto?margin:0))+"px";
     if(previewing||!fp.hasHost){document.documentElement.style.setProperty("--dock-offset",margin+"px");$("popup").style.bottom=(height+10+margin)+"px";return Promise.resolve(true);}
-    var args={w:Math.round(frameW),h:Math.round(frameH),barW:Math.round(width),barH:height,popW:Math.round(pw),popH:Math.round(ph),popX:Math.round(offset),margin:auto?0:margin,barOffset:auto?margin:0,liquid:auto,strip:stripOnly&&!displayPanel,moving:dockMoving,popBlur:fp.blurOn&&!!displayPanel,blur:fp.blurOn&&!dockMoving&&!hiddenDock&&!exitingDock,popRadius:Math.round(parseFloat(getComputedStyle($("popup")).borderTopLeftRadius)||22)};
+    var args={w:Math.round(frameW),h:Math.round(frameH),barW:Math.round(width),barH:height,popW:Math.round(pw),popH:Math.round(ph),popX:Math.round(offset),margin:auto?0:margin,barOffset:auto?margin:0,liquid:auto,strip:stripOnly&&!displayPanel,moving:dockMoving,popBlur:false,blur:false,popRadius:Math.round(parseFloat(getComputedStyle($("popup")).borderTopLeftRadius)||22)};
     var key=JSON.stringify(args);if(key===lastFrame)return frameQueue;lastFrame=key;
-    frameQueue=frameQueue.catch(function(){}).then(function(){return fp.call("dockframe",args);}).then(function(){return true;}).catch(function(e){lastFrame="";toast("Gagal menata dock: "+e.message);return false;});
-    return frameQueue;
+    frameQueue=frameQueue.catch(function(){}).then(function(){
+      if(key!==lastFrame) return false; // skip obsolete frame requests
+      return fp.call("dockframe",args).then(function(){return true;});
+    }).catch(function(e){if(key===lastFrame){lastFrame="";toast("Gagal menata dock: "+e.message);}return false;});
+    var requested = frameQueue;
+    return requested.then(function(ok){return requested === frameQueue ? ok : frameQueue;});
   }
   function toast(t) { var n=$("notice"); n.textContent=t; n.hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(function(){n.hidden=true;},2800); }
   function baseName(exe) {
@@ -253,7 +257,8 @@
     pollPending = true;
     var pins=st.items.map(function(i){return i.p;});
     fp.call("winlist", { pins: pins }, null, 4000).then(function (r) {
-      wins = ((r && r.wins) || []).map(function(w){w.pinPath=pins[w.pin];return w;}); applyRun();
+      var next = ((r && r.wins) || []).map(function(w){w.pinPath=pins[w.pin];return w;});
+      if (JSON.stringify(next)!==JSON.stringify(wins)) { wins=next; applyRun(); }
     }).catch(function (e) {
       if (/tidak dikenal|tidak ikut terbuild/.test(String(e && e.message))) {   // build tanpa fitur taskbar: Dock tetap jalan biasa
         taskbarOK = false; clearInterval(pollT); wins = []; applyRun(); toast("Build ini tidak mendukung penggantian taskbar");
@@ -318,7 +323,8 @@
   function openPanel(title,sub,width,height){
     clearTimeout(panelCloseTimer);closingPanel=null;$("popup").classList.remove("panel-exit");
     if(panel&&panel.dispose)panel.dispose();if(panel&&panel.cancel)panel.cancel({id:0});panel={width:width,height:height,anchor:(title==="Mulai"||title==="Cari")?0:lastAnchor};if(hiddenDock)setDockHidden(false);clearTimeout(hideTimer);$("popup").dataset.kind=title;$("popup").setAttribute("aria-label",title);$("popTitle").textContent=title;$("popSub").textContent=sub||"";$("popBody").replaceChildren();$("popup").hidden=false;$("popup").classList.remove("panel-enter");$("popup").classList.add("panel-pending");
-    layout().then(function(){if(panel&&$("popup").dataset.kind===title){$("popup").classList.remove("panel-pending");void $("popup").offsetWidth;$("popup").classList.add("panel-enter");Promise.allSettled($("popup").getAnimations().map(function(a){return a.finished;})).then(layout);}});return $("popBody");
+    var openingPanel=panel;
+    layout().then(function(){if(panel===openingPanel){$("popup").classList.remove("panel-pending");void $("popup").offsetWidth;$("popup").classList.add("panel-enter");Promise.allSettled($("popup").getAnimations().map(function(a){return a.finished;})).then(layout);}});return $("popBody");
   }
   function closePanel(){
     if(!panel)return;trayContext=null;var old=panel;panel=null;closingPanel=old;if(old.dispose)old.dispose();if(old.cancel)old.cancel({id:0});
@@ -326,7 +332,7 @@
     layout();clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},fp.blurOn && !previewing ? 0 : panelDuration(180));
   }
   function togglePanel(title,fn){if(panel && $("popTitle").textContent===title){closePanel();return;}fn();}
-  $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});window.addEventListener("blur",function(){if(!previewing)setTimeout(function(){if(!document.hasFocus()&&trayContext!==panel&&!dropActive)closePanel();},120);});
+  $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});/* Native dock-outside handles outside clicks; resize focus loss is not dismissal. */
   function line(body,label,sub,fn,icon){var b=el("button","pop-row");if(icon)b.appendChild(el("span","row-icon",glyph(icon)));var d=el("span","row-label");var main=el("strong");main.textContent=label;d.appendChild(main);if(sub){var small=el("small");small.textContent=sub;d.appendChild(small);}b.appendChild(d);b.onclick=fn;body.appendChild(b);return b;}
   function windowPanel(ws, source, dropFiles) {
     if (source) rememberAnchor(null, source);
