@@ -120,3 +120,6 @@ body.locked .lockbtn:focus-visible,body.locked .lockc:focus-visible { opacity:1;
 
 /* Keep old tile dimensions while the host enlarges; no full-panel fade to zero. */
 .wrap.fp-mini-opening { width:var(--fp-old-w); height:var(--fp-old-h); }
+
+/* 1.3.2: transform-only mini motion; keep rounded surface and no opacity blink. */
+.wrap.fp-mini-morph { transform-origin:0 0; will-change:transform; }

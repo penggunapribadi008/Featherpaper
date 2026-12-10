@@ -337,32 +337,41 @@
       {duration:duration, easing:"cubic-bezier(.42,0,.58,1)"}).finished.catch(function(){});
   }
   var miniAnchor = {x:0,y:0};
-  function miniClip(w,h,x,y,tw,th) {
+  // Animate on the compositor instead of re-rasterizing an animated clip-path.
+  // Native size changes once per operation, and content is refreshed after motion.
+  function miniTransform(w,h,x,y,tw,th) {
+    w = Math.max(1,w); h = Math.max(1,h);
     x = Math.max(0,Math.min(w-tw,x)); y = Math.max(0,Math.min(h-th,y));
-    return "inset("+y+"px "+Math.max(0,w-x-tw)+"px "+Math.max(0,h-y-th)+"px "+x+"px round 22px)";
+    return "translate3d("+x+"px,"+y+"px,0) scale("+Math.min(1,tw/w)+","+Math.min(1,th/h)+")";
   }
   function switchMini(open) {
     if (MODE !== "mini" || changingSize || collapsed === !open) return;
-    var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s, anim = null;
+    var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s, anim = null, committed = false;
     changingSize = true;
-    var duration = fpMotion.scaled(motionCfg, open ? 260 : 170);
+    var duration = fpMotion.scaled(motionCfg, open ? 280 : 210);
     var tw = tileSize(), th = tw;
-    var full = "inset(0px 0px 0px 0px round 22px)";
+    var full = "translate3d(0,0,0) scale(1,1)";
+    if (fp.setFrostTransition) fp.setFrostTransition(true);
+    function morph(from,to) {
+      if (!duration || !wrap.animate) return Promise.resolve();
+      anim = wrap.animate([{transform:from},{transform:to}], {duration:duration, easing:"cubic-bezier(.22,.72,.25,1)",fill:"both"});
+      return anim.finished.catch(function(){});
+    }
     return miniInit.catch(function(){}).then(function() {
+      wrap.classList.add("fp-mini-morph");
       if (open) {
         var old = wrap.getBoundingClientRect();
         tw = old.width || tw; th = old.height || th;
         wrap.style.setProperty("--fp-old-w",tw+"px"); wrap.style.setProperty("--fp-old-h",th+"px");
         wrap.classList.add("fp-mini-opening");
-      } else if (duration && wrap.animate) {
-        var small = miniClip(wrap.clientWidth,wrap.clientHeight,miniAnchor.x,miniAnchor.y,tw,th);
-        anim = wrap.animate([{clipPath:full},{clipPath:small}],{duration:duration,easing:"cubic-bezier(.4,0,.2,1)",fill:"forwards"});
-        return anim.finished.catch(function(){});
+      } else {
+        var small = miniTransform(wrap.clientWidth,wrap.clientHeight,miniAnchor.x,miniAnchor.y,tw,th);
+        return morph(full,small);
       }
     }).then(function() {
       return open ? fp.call("resize", {w:size[0],h:size[1],place:"expand"}) : resizeTile();
     }).then(function(result) {
-      collapsed = !open;
+      collapsed = !open; committed = true;
       hideCtx();
       if (!open) { draft = null; $("panel").classList.remove("show"); }
       wrap.classList.remove("swap","fp-mini-opening");
@@ -371,22 +380,21 @@
       if (anim) { anim.cancel(); anim = null; }
       if (open) {
         miniAnchor = {x:Number(result && result.oldOffsetX)||0,y:Number(result && result.oldOffsetY)||0};
-        renderBoards(); render(); loadItems();
-        if (duration && wrap.animate) {
-          var small = miniClip(size[0],size[1],miniAnchor.x,miniAnchor.y,tw,th);
-          anim = wrap.animate([{clipPath:small},{clipPath:full}],{duration:duration,easing:"cubic-bezier(.2,.7,.2,1)",fill:"both"});
-        }
+        var small = miniTransform(size[0],size[1],miniAnchor.x,miniAnchor.y,tw,th);
+        // Items are already loaded while collapsed. Avoid rebuilding icons during motion.
+        return morph(small,full);
       } else renderTile();
-      if (fp.blurOn) fp.call("blur", {on:open || cfg.mini.kind !== "custom"}).catch(function(e){console.warn("Glass:",e);});
-      if (anim) return anim.finished.catch(function(){});
     }).catch(function(e) {
       console.error("Rak mini resize:", e);
       if (collapsed) { $("tile").title = "Gagal membuka rak: " + e.message; pulse(false); }
       else toast("Gagal mengubah ukuran rak: " + e.message);
     }).finally(function() {
       if (anim) anim.cancel();
-      wrap.classList.remove("fp-mini-opening");
+      wrap.classList.remove("fp-mini-opening","fp-mini-morph");
       changingSize = false;
+      if (fp.setFrostTransition) fp.setFrostTransition(false);
+      if (committed && open) { renderBoards(); loadItems(); }
+      if (committed && fp.blurOn) fp.call("blur", {on:open || cfg.mini.kind !== "custom"}).catch(function(){});
     });
   }
   function expand() { switchMini(true); }

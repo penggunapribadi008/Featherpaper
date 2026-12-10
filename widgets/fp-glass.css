@@ -150,3 +150,9 @@ body.locked #drag:hover .fp-position-lock, body.locked .fp-position-lock:focus-v
 /* Allow the first video frame to be produced behind the existing material. */
 html.fp-frosted:not(.fp-frost-moving) .wrap:is(:not(.collapsed),.collapsed.mini-glass) > .fp-live-video-layer { display:block; opacity:0; }
 html.fp-frosted.fp-video-ready:not(.fp-frost-moving) .wrap:is(:not(.collapsed),.collapsed.mini-glass) > .fp-live-video-layer { opacity:1; }
+
+/* 1.3.2: isolate the crop and promote the video to its own compositing layer. */
+.fp-live-video-layer { contain:layout paint; }
+.fp-live-video-crop video { transform:translateZ(0); }
+
+.fp-frost-diagnostic { position:fixed; left:6px; bottom:6px; max-width:calc(100% - 12px); padding:4px 6px; font:10px monospace; color:white; background:rgba(0,0,0,.82); border-radius:6px; z-index:1000; pointer-events:none; overflow:hidden; white-space:nowrap; }

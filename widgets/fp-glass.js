@@ -123,9 +123,54 @@
     var haveClock = false, lastClock = null, videoSynced = false;
     var clockReceived = 0, lastSeek = -Infinity, driftSamples = 0, lastDriftStamp = 0, lastPlaying = null;
     var geometryKey = "", frameReady = false, waitingFrame = false, frameWaitStart = 0;
+    var filteredError = null, seekDirection = 0, playPending = false, transitioning = false, lastRateChange = -Infinity;
+    var frameCallback = null, frameStats = {presented:0, mediaTime:0, at:0, fps:0, dropped:0};
+    function trackFrames(v) {
+      if (!v.requestVideoFrameCallback) return;
+      var prevCount = 0, sampleAt = 0, sampleCount = 0;
+      function frame(now, meta) {
+        if (video !== v) return;
+        var count = meta.presentedFrames || prevCount + 1;
+        if (!sampleAt) { sampleAt = now; sampleCount = count; }
+        if (now - sampleAt >= 1000) {
+          frameStats.fps = (count - sampleCount) * 1000 / (now - sampleAt);
+          sampleAt = now; sampleCount = count;
+          if (v.getVideoPlaybackQuality) frameStats.dropped = v.getVideoPlaybackQuality().droppedVideoFrames;
+        }
+        frameStats.presented = count; frameStats.mediaTime = meta.mediaTime;
+        frameStats.at = meta.expectedDisplayTime || now;
+        prevCount = count;
+        frameCallback = v.requestVideoFrameCallback(frame);
+      }
+      frameCallback = v.requestVideoFrameCallback(frame);
+    }
+    // Local diagnostic, accessible in a WebView developer console. No external reporting.
+    fp.frostStats = function(){
+      var drift = null;
+      if (video && lastClock && frameStats.presented && performance.now()-frameStats.at < 1000) {
+        var expected = lastClock.time + (lastClock.playing ? (frameStats.at-clockReceived)/1000 : 0);
+        drift = expected - frameStats.mediaTime;
+        var d = video.duration;
+        if (Number.isFinite(d) && d>0) drift = ((drift+d/2)%d+d)%d-d/2;
+      }
+      return Object.assign({}, frameStats, {mode:video ? "video" : fallbackSource ? "fallback" : "static", clockErrorMs:filteredError === null ? null : Math.round(filteredError*1000), frameDelayMs:drift === null ? null : Math.round(drift*1000), rate:video ? video.playbackRate : null});
+    };
+    // Optional per-widget readout: Ctrl+Shift+F when the widget has keyboard focus.
+    var diagnostic = null, diagnosticTimer = null;
+    document.addEventListener("keydown", function(e){
+      if (!e.ctrlKey || !e.shiftKey || e.code !== "KeyF" || e.repeat) return;
+      e.preventDefault();
+      if (diagnostic) { clearInterval(diagnosticTimer); diagnostic.remove(); diagnostic=null; return; }
+      diagnostic = document.createElement("div"); diagnostic.className="fp-frost-diagnostic";
+      document.body.appendChild(diagnostic);
+      function paint(){ var d=fp.frostStats(); diagnostic.textContent=d.mode+" | "+(d.mode==="video" ? d.fps.toFixed(1)+" fps | "+(d.frameDelayMs===null?"—":d.frameDelayMs+" ms")+" | drop "+d.dropped : "no video FPS"); }
+      paint(); diagnosticTimer=setInterval(paint,1000);
+    });
     function clearVideo() {
       root.classList.remove("fp-video-ready");
-      if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
+      if (video) { if (frameCallback !== null && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameCallback); video.pause(); video.removeAttribute("src"); video.load(); }
+      frameCallback = null; filteredError = null; seekDirection = 0; playPending = false; lastRateChange = -Infinity;
+      frameStats = {presented:0, mediaTime:0, at:0, fps:0, dropped:0};
       if (videoLayer) videoLayer.remove();
       video = videoLayer = null; videoSource = ""; haveClock = videoSynced = false; lastClock = null;
       clockReceived = 0; lastSeek = -Infinity; driftSamples = 0; lastDriftStamp = 0; lastPlaying = null;
@@ -150,19 +195,19 @@
       own.addEventListener("error", function(){ if (video === own) failVideo(); });
       own.addEventListener("loadedmetadata", function(){ if (video === own) queueFrost(); });
       var crop = document.createElement("div"); crop.className = "fp-live-video-crop";
-      crop.appendChild(video); videoLayer.appendChild(crop); wrap.prepend(videoLayer); video.src = src;
+      crop.appendChild(video); videoLayer.appendChild(crop); wrap.prepend(videoLayer); video.src = src; trackFrames(video);
       return true;
     }
     function applyVideo(m) {
       if (!ensureVideo(m.video)) return false;
       var v = video;
-      if (v.error || (v.readyState < 2 && performance.now() - videoStarted > 8000)) { failVideo(); return false; }
+      if (v.error || (!frameReady && v.readyState < 2 && performance.now() - videoStarted > 15000)) { failVideo(); return false; }
       var c = m.clock;
       // Only accept new clock samples. A temporary missing/stale disk read must
       // not pause a video that is already playing.
       if (c && Number.isFinite(c.time) && Number.isFinite(c.stamp) && (!lastClock || c.stamp !== lastClock.stamp)) {
         lastClock = c; haveClock = true;
-        clockReceived = performance.now() - Math.max(0, Math.min(2000, Date.now() - c.stamp));
+        clockReceived = performance.now() - Math.max(0, Date.now() - c.stamp);
       }
       c = lastClock;
       var fit = c && c.scale === "fit" ? "contain" : c && c.scale === "stretch" ? "fill" : "cover";
@@ -175,13 +220,13 @@
         v.style.objectFit = fit;
       }
       if (!haveClock || !c || v.readyState < 1) {
-        if (performance.now() - videoStarted > 8000) failVideo();
+        if (performance.now() - videoStarted > 15000) failVideo();
         return false;
       }
       var now = performance.now();
       var age = Math.max(0, (now - clockReceived) / 1000);
       var playing = !!c.playing && age < 10 && !document.hidden && !moving;
-      var fresh = age < 2;
+      var fresh = age < .7;
       var desired = Math.max(0, c.time + (c.playing ? age : 0));
       var duration = v.duration;
       if (Number.isFinite(duration) && duration > 0) desired %= duration;
@@ -190,22 +235,40 @@
         if (error > duration / 2) error -= duration;
         if (error < -duration / 2) error += duration;
       }
-      // Do not chase clock jitter. Seek for sustained large drift, initial
-      // synchronization or an explicit pause/resume, not each poll.
-      if (fresh && c.stamp !== lastDriftStamp) {
-        lastDriftStamp = c.stamp;
-        driftSamples = Math.abs(error) > .75 ? driftSamples + 1 : 0;
-      }
+      // Phase-lock to the player clock. Slew small drift, seek only when
+      // a large error persists or playback starts/resumes. Never seek on each poll.
       var stateChanged = lastPlaying !== playing;
-      if (fresh && !v.seeking && (!videoSynced || (stateChanged && Math.abs(error) > .15) ||
-          (playing && driftSamples >= 3 && now - lastSeek > 5000))) {
-        try { v.currentTime = desired; videoSynced = true; lastSeek = now; driftSamples = 0; }
+      if (stateChanged) { filteredError = null; driftSamples = 0; seekDirection = 0; }
+      var newSample = fresh && c.stamp !== lastDriftStamp;
+      if (newSample && !v.seeking) {
+        lastDriftStamp = c.stamp;
+        filteredError = filteredError === null ? error : .65 * filteredError + .35 * error;
+        var sign = Math.sign(error);
+        if (Math.abs(error) > .25) {
+          driftSamples = sign === seekDirection ? driftSamples + 1 : 1;
+          seekDirection = sign;
+        } else { driftSamples = 0; seekDirection = 0; }
+      }
+      if (fresh && !v.seeking && !transitioning && (!videoSynced ||
+          (stateChanged && Math.abs(error) > .08) ||
+          (playing && driftSamples >= 3 && now - lastSeek > 1800) ||
+          (!playing && Math.abs(error) > .10 && now - lastSeek > 800))) {
+        try { v.currentTime = desired; videoSynced = true; lastSeek = now; driftSamples = 0; filteredError = null; }
         catch (_) { return false; }
       }
       lastPlaying = playing;
-      if (v.playbackRate !== 1) v.playbackRate = 1;
-      if (playing && v.paused) v.play().catch(function(e){ if (video === v && e.name !== "AbortError") failVideo(); });
-      else if (!playing && !v.paused) v.pause();
+      if (!transitioning && !v.seeking) {
+        var e = filteredError || 0;
+        var deadband = Math.max(.025, .75 / (Number(m.fps) || 30));
+        var rate = playing && fresh && Math.abs(e) > deadband ? 1 + Math.max(-.04, Math.min(.04, e * .30)) : 1;
+        // Quantize and limit the rate adjustment to clock updates, not video frames.
+        rate = Math.round(rate * 200) / 200;
+        if (Math.abs(v.playbackRate-rate) >= .005 && (stateChanged || !fresh || (newSample && now-lastRateChange >= 400))) { v.playbackRate = rate; lastRateChange = now; }
+      }
+      if (playing && v.paused && !playPending) {
+        playPending = true;
+        v.play().catch(function(e){ if (video === v && e.name !== "AbortError") failVideo(); }).finally(function(){if(video===v) playPending=false;});
+      } else if (!playing && !v.paused) v.pause();
       if (v.readyState >= 2 && !v.seeking && videoSynced) {
         // On first load wait for a decoded frame when playing; do not replace
         // the existing glass with an empty video surface.
@@ -221,12 +284,17 @@
       }
       return false;
     }
+    fp.setFrostTransition = function(active) {
+      transitioning = !!active;
+      if (transitioning && video) video.playbackRate = 1;
+      if (!transitioning) { filteredError = null; driftSamples = 0; queueFrost(); }
+    };
     fp.suspendFrost = function () {
       if (moving) return;
       moving = true; generation++; restorePending = false; frostAgain = false;
       clearTimeout(frostTimer);
       root.classList.add("fp-frost-moving");
-      if (video) { video.pause(); videoSynced = false; frameReady = false; }
+      if (video) { video.pause(); video.playbackRate = 1; videoSynced = false; frameReady = false; filteredError = null; lastRateChange = -Infinity; }
     };
     fp.resumeFrost = function () {
       if (!moving) return;
@@ -254,7 +322,7 @@
             [m.w,m.h,m.x,m.y].every(Number.isFinite) && m.w > 0 && m.h > 0) {
           // WebView's media/compositor pipeline presents decoded video on display refresh,
           // independent of this low-frequency clock/position synchronization.
-          interval = 350;
+          interval = 120;
           if (applyVideo(m) && restorePending) { restorePending = false; root.classList.remove("fp-frost-moving"); }
           return;
         }

@@ -92,14 +92,18 @@ pub fn start(index: usize, video: &str, pipe: String, active: Arc<AtomicBool>, f
             }
             // Normal widgets play the same video locally; sample only the player clock.
             // The expensive screenshot path is reserved for unsupported media.
-            if wanted && (last_running != running || last_clock.map_or(true, |t| t.elapsed() >= Duration::from_millis(200))) {
+            if wanted && (last_running != running || last_clock.map_or(true, |t| t.elapsed() >= Duration::from_millis(100))) {
                 last_clock = Some(Instant::now());
                 last_running = running;
+                let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
                 if let Some(pos) = ipc(&pipe, json!(["get_property", "time-pos"]))
                     .and_then(|v| v.get("data").and_then(Value::as_f64)) {
-                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-                    let data = json!({"time":pos,"stamp":stamp,"playing":running,"scale":scale,"fps":fps});
-                    if fs::write(&clock_temp, data.to_string()).is_ok() { let _ = fs::rename(&clock_temp, &clock); }
+                    let after = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                    let rtt = after.saturating_sub(before);
+                    // Timestamp at the center of the IPC exchange; discard delayed samples.
+                    let stamp = before.saturating_add(rtt / 2);
+                    let data = json!({"time":pos,"stamp":stamp,"playing":running,"scale":scale,"fps":fps,"rtt":rtt});
+                    if (rtt <= 120 || !running) && fs::write(&clock_temp, data.to_string()).is_ok() { let _ = fs::rename(&clock_temp, &clock); }
                 } else if !running { let _ = fs::remove_file(&clock); }
             }
             let need_fallback = fs::metadata(&fallback).and_then(|m| m.modified()).ok()
