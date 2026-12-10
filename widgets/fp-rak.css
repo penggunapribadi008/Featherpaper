@@ -112,3 +112,8 @@ html.fp-liquid .wrap.collapsed { border-radius:22px; }
 html:not(.fp-native-glass) .wrap.collapsed.mini-glass { background:linear-gradient(165deg,rgba(var(--bg-glass-elevated-rgb),.82),rgba(var(--bg-glass-rgb),.72)); }
 
 body.locked .lockc,.lockc:hover,.lockc:focus-visible { background:var(--panel); }
+
+/* 1.3.0: locked icon disappears at rest; reveal on header/tile hover or keyboard focus. */
+body.locked .lockbtn,body.locked .lockc { opacity:0; pointer-events:none; }
+body.locked #drag:hover .lockbtn,body.locked #tile:hover .lockc,
+body.locked .lockbtn:focus-visible,body.locked .lockc:focus-visible { opacity:1; pointer-events:auto; }

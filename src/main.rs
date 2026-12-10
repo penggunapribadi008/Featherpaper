@@ -733,7 +733,7 @@ fn main() {
                         child.id()
                     );
                     let frost_active = Arc::new(AtomicBool::new(true));
-                    live_frost_worker::start(i, &video, pipe.clone(), frost_active.clone(), opts.fps);
+                    live_frost_worker::start(i, &video, pipe.clone(), frost_active.clone(), opts.fps, opts.scale.clone());
                     walls.push(Wall { index: i, hwnd, video, child: Some(child), pipe, paused: false, frost_active, paused_since: None, opts });
                 }
                 Err(e) => {

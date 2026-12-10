@@ -61,7 +61,7 @@
       },REDUCED?0:animationDuration());
     });
   }
-  function animationDuration(){return Math.min(240,fpMotion.duration(st.cfg));}
+  function animationDuration(){return fpMotion.duration(st.cfg);}
   var REDUCED = false, closingPanel=null, panelCloseTimer=0;
   function panelDuration(base) { return fpMotion.scaled(st.cfg,base); }
 
@@ -329,7 +329,7 @@
   function closePanel(){
     if(!panel)return;trayContext=null;var old=panel;panel=null;closingPanel=old;if(old.dispose)old.dispose();if(old.cancel)old.cancel({id:0});
     $("popup").classList.remove("panel-enter","panel-pending");$("popup").classList.add("panel-exit");
-    layout();clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},fp.blurOn && !previewing ? 0 : panelDuration(180));
+    layout();clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},panelDuration(180));
   }
   function togglePanel(title,fn){if(panel && $("popTitle").textContent===title){closePanel();return;}fn();}
   $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});/* Native dock-outside handles outside clicks; resize focus loss is not dismissal. */

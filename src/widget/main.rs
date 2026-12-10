@@ -888,7 +888,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         if FROST_MOVING.load(Ordering::Relaxed) {
             Ok(serde_json::json!({"moving":true}))
         } else if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() {
-            Ok(frosted::material(hwnd, req.get("revision").and_then(|v| v.as_str())))
+            Ok(frosted::material(hwnd, req.get("revision").and_then(|v| v.as_str()), req.get("fallbackSource").and_then(|v|v.as_str())))
         } else { Ok(serde_json::json!({})) }
     } else if op == "blur" {
         // Legacy mini-rack bridge: visibility is now handled by CSS classes.

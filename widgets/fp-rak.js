@@ -340,10 +340,11 @@
     if (MODE !== "mini" || changingSize || collapsed === !open) return;
     var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s;
     changingSize = true;
-    // No scale/fade transition on a native glass window: the actual HWND
-    // must finish resizing before switching the HTML state. Do not hide the
-    // rack or disable pointer input while a host response is outstanding.
+    // Animate the closing content before resize; open only after a successful
+    // native resize. Never wait for blur or disable pointer input.
     return miniInit.catch(function(){}).then(function() {
+      return open ? undefined : animate(wrap,false,170);
+    }).then(function() {
       return open ? fp.call("resize", {w:size[0],h:size[1],place:"expand"}) : resizeTile();
     }).then(function() {
       collapsed = !open;
@@ -360,6 +361,7 @@
       // Blur is independent of whether opening succeeds. It cannot block or
       // undo the resize, even if the compositor is unsupported.
       if (fp.blurOn) fp.call("blur", {on:open || cfg.mini.kind !== "custom"}).catch(function(e){console.warn("Glass:",e);});
+      return animate(wrap,true,open ? 260 : 170);
     }).catch(function(e) {
       console.error("Rak mini resize:", e);
       if (collapsed) { $("tile").title = "Gagal membuka rak: " + e.message; pulse(false); }
@@ -648,7 +650,9 @@
       // Initialize immediately, not after the asynchronous motion settings read.
       // A click during startup waits for this first resize before expanding.
       miniInit = resizeTile().then(function(){ if (collapsed) renderTile(); }).catch(function(e){console.warn("Rak init:",e);});
-      readMotion();
+      Promise.all([miniInit,readMotion()]).then(function(){
+        if (!changingSize && collapsed) animate($("wrap"),true,260);
+      });
     } else {
       readMotion().then(function(){applyWin();animate($("wrap"),true,300);});
     }

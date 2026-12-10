@@ -45,7 +45,7 @@ fn target_fps(pipe: &str, limit: u32) -> Option<f64> {
 fn publish(raw: &Path, temporary: &Path, frame: &Path) -> Option<()> {
     let img = ImageReader::open(raw).ok()?.with_guessed_format().ok()?.decode().ok()?;
     let small = img.thumbnail(480, 270).to_rgb8();
-    let sigma = (small.width().max(small.height()) as f32 / 110.0).max(1.5);
+    let sigma = (small.width().max(small.height()) as f32 / 300.0).max(0.65);
     let blurred = image::imageops::blur(&small, sigma);
     let mut file = fs::File::create(temporary).ok()?;
     JpegEncoder::new_with_quality(&mut file, 75).encode_image(&blurred).ok()?;
@@ -55,19 +55,25 @@ fn publish(raw: &Path, temporary: &Path, frame: &Path) -> Option<()> {
     Some(())
 }
 
-pub fn start(index: usize, video: &str, pipe: String, active: Arc<AtomicBool>, fps_limit: u32) {
+pub fn start(index: usize, video: &str, pipe: String, active: Arc<AtomicBool>, fps_limit: u32, scale: String) {
     if !super::live_frost::is_video(video) { return; }
     let Some((frame, demand)) = super::live_frost::paths(index, video) else { return; };
     if let Some(dir) = frame.parent() { let _ = fs::create_dir_all(dir); }
     let _ = fs::remove_file(&frame);
     let rate_file = frame.with_extension("fps");
     let _ = fs::remove_file(&rate_file);
+    let clock = frame.with_extension("clock");
+    let _ = fs::remove_file(&clock);
+    let fallback = frame.with_extension("fallback");
     let pid = std::process::id();
+    let clock_temp = frame.with_extension(format!("{pid}.clock.tmp"));
     let raw = frame.with_extension(format!("{pid}.raw.jpg"));
     let temporary = frame.with_extension(format!("{pid}.tmp.jpg"));
     std::thread::spawn(move || {
         let mut fps = if fps_limit > 0 { fps_limit.clamp(5,120) as f64 } else { 30.0 };
         let mut last_rate_check: Option<Instant> = None;
+        let mut last_clock: Option<Instant> = None;
+        let mut last_running = false;
         let _ = fs::write(&rate_file, fps.to_string());
         while !super::QUIT.load(Ordering::Relaxed) {
             let start = Instant::now();
@@ -84,7 +90,21 @@ pub fn start(index: usize, video: &str, pipe: String, active: Arc<AtomicBool>, f
                     }
                 }
             }
-            if wanted && (running || !frame.is_file()) {
+            // Normal widgets play the same video locally; sample only the player clock.
+            // The expensive screenshot path is reserved for unsupported media.
+            if wanted && (last_running != running || last_clock.map_or(true, |t| t.elapsed() >= Duration::from_millis(200))) {
+                last_clock = Some(Instant::now());
+                last_running = running;
+                if let Some(pos) = ipc(&pipe, json!(["get_property", "time-pos"]))
+                    .and_then(|v| v.get("data").and_then(Value::as_f64)) {
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                    let data = json!({"time":pos,"stamp":stamp,"playing":running,"scale":scale,"fps":fps});
+                    if fs::write(&clock_temp, data.to_string()).is_ok() { let _ = fs::rename(&clock_temp, &clock); }
+                } else if !running { let _ = fs::remove_file(&clock); }
+            }
+            let need_fallback = fs::metadata(&fallback).and_then(|m| m.modified()).ok()
+                .and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(4));
+            if wanted && need_fallback && (running || !frame.is_file()) {
                 let _ = fs::remove_file(&raw);
                 if capture(&pipe, &raw).is_some() && !super::QUIT.load(Ordering::Relaxed) {
                     failed = publish(&raw, &temporary, &frame).is_none();
@@ -93,10 +113,12 @@ pub fn start(index: usize, video: &str, pipe: String, active: Arc<AtomicBool>, f
                 let _ = fs::remove_file(&temporary);
             }
             // Target the wallpaper output period; never queue catch-up captures.
-            let interval = if failed { Duration::from_secs(1) } else if wanted && running { Duration::from_secs_f64(1.0 / fps) } else { Duration::from_millis(750) };
+            let interval = if failed { Duration::from_secs(1) } else if wanted && need_fallback && running { Duration::from_secs_f64(1.0 / fps) } else if wanted { Duration::from_millis(50) } else { Duration::from_millis(250) };
             std::thread::sleep(interval.saturating_sub(start.elapsed()).max(Duration::from_millis(1)));
         }
         let _ = fs::remove_file(&rate_file);
+        let _ = fs::remove_file(clock);
+        let _ = fs::remove_file(clock_temp);
         let _ = fs::remove_file(raw);
         let _ = fs::remove_file(temporary);
     });

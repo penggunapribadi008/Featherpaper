@@ -130,3 +130,16 @@ html.fp-frosted.fp-frost-moving .wrap.collapsed.mini-glass {
   background-position: 0 0 !important;
   backdrop-filter: none !important;
 }
+
+/* 1.3.0: video is a clipped internal background, not another HWND. GPU/media
+   presentation follows the WebView display refresh; only its clock is polled. */
+html.fp-frosted .wrap { isolation: isolate; }
+.fp-live-video-layer { position:absolute; inset:0; z-index:-1; overflow:hidden; pointer-events:none; display:none; border-radius:inherit; background:#080b12; }
+.fp-live-video-layer video { position:absolute; max-width:none; max-height:none; object-fit:cover; filter:blur(4px); pointer-events:none; }
+.fp-live-video-layer::after { content:""; position:absolute; inset:0; background:linear-gradient(165deg,rgba(var(--fp-frost-rgb),min(1,calc(var(--fp-frost-tint) + .10))),rgba(var(--fp-frost-rgb),var(--fp-frost-tint))); }
+html.fp-frosted.fp-video-ready:not(.fp-frost-moving) .wrap:is(:not(.collapsed),.collapsed.mini-glass) { background:transparent !important; }
+html.fp-frosted.fp-video-ready:not(.fp-frost-moving) .wrap:is(:not(.collapsed),.collapsed.mini-glass) > .fp-live-video-layer { display:block; }
+/* Hidden in the resting state. Hover the header to expose the unlock control,
+   or tab to it; this avoids an invisible hit target or losing the unlock path. */
+body.locked .fp-position-lock { opacity:0; pointer-events:none; }
+body.locked #drag:hover .fp-position-lock, body.locked .fp-position-lock:focus-visible { opacity:1; pointer-events:auto; }

@@ -119,11 +119,77 @@
     var frostTimer, frostBusy = false, frostAgain = false, revision = "";
     var moving = false, generation = 0, restorePending = false;
     var root = document.documentElement;
+    var video = null, videoLayer = null, videoSource = "", fallbackSource = "", videoStarted = 0;
+    var haveClock = false, lastClock = null, videoSynced = false;
+    function clearVideo() {
+      root.classList.remove("fp-video-ready");
+      if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
+      if (videoLayer) videoLayer.remove();
+      video = videoLayer = null; videoSource = ""; haveClock = videoSynced = false; lastClock = null;
+    }
+    function failVideo() {
+      if (!videoSource) return;
+      fallbackSource = videoSource; clearVideo(); revision = ""; queueFrost();
+    }
+    function ensureVideo(src) {
+      if (videoSource === src && video) return true;
+      clearVideo();
+      var wrap = document.querySelector(".wrap");
+      if (!wrap) return false;
+      videoSource = src; videoStarted = performance.now();
+      videoLayer = document.createElement("div");
+      videoLayer.className = "fp-live-video-layer"; videoLayer.setAttribute("aria-hidden", "true");
+      video = document.createElement("video");
+      video.muted = true; video.defaultMuted = true; video.loop = true; video.playsInline = true;
+      video.preload = "auto"; video.disablePictureInPicture = true; video.tabIndex = -1;
+      var own = video;
+      own.addEventListener("error", function(){ if (video === own) failVideo(); });
+      own.addEventListener("loadedmetadata", function(){ if (video === own) queueFrost(); });
+      videoLayer.appendChild(video); wrap.prepend(videoLayer); video.src = src;
+      return true;
+    }
+    function applyVideo(m) {
+      if (!ensureVideo(m.video)) return false;
+      var v = video;
+      if (v.error || (v.readyState < 2 && performance.now() - videoStarted > 8000)) { failVideo(); return false; }
+      v.style.width = m.w + "px"; v.style.height = m.h + "px";
+      v.style.left = m.x + "px"; v.style.top = m.y + "px";
+      var c = m.clock;
+      if (c && Number.isFinite(c.time) && Number.isFinite(c.stamp)) { lastClock = c; haveClock = true; }
+      c = lastClock;
+      if (!haveClock || !c || v.readyState < 1) {
+        if (performance.now() - videoStarted > 8000) failVideo();
+        return false;
+      }
+      v.style.objectFit = c.scale === "fit" ? "contain" : c.scale === "stretch" ? "fill" : "cover";
+      var age = Math.max(0, (Date.now() - c.stamp) / 1000);
+      var playing = !!c.playing && age < 1.5 && !document.hidden && !moving;
+      var desired = Math.max(0, c.time + (playing ? age : 0));
+      var duration = v.duration;
+      if (Number.isFinite(duration) && duration > 0) desired %= duration;
+      var error = desired - v.currentTime;
+      if (Number.isFinite(duration) && duration > 0) {
+        if (error > duration / 2) error -= duration;
+        if (error < -duration / 2) error += duration;
+      }
+      // Seek only on real drift, initial load or resume. Minor differences are corrected gradually.
+      if (!videoSynced || Math.abs(error) > .30 || (!playing && Math.abs(error) > .06)) {
+        try { v.currentTime = desired; videoSynced = true; } catch (_) { return false; }
+      }
+      v.playbackRate = playing ? Math.max(.95, Math.min(1.05, 1 + error * .20)) : 1;
+      if (playing && v.paused) v.play().catch(function(e){ if (video === v && e.name !== "AbortError") failVideo(); });
+      else if (!playing && !v.paused) v.pause();
+      if (v.readyState >= 2 && !v.seeking && videoSynced) {
+        root.classList.add("fp-video-ready"); return true;
+      }
+      return false;
+    }
     fp.suspendFrost = function () {
       if (moving) return;
       moving = true; generation++; restorePending = false; frostAgain = false;
       clearTimeout(frostTimer);
       root.classList.add("fp-frost-moving");
+      if (video) { video.pause(); videoSynced = false; }
     };
     fp.resumeFrost = function () {
       if (!moving) return;
@@ -141,12 +207,21 @@
       frostBusy = true;
       var started = performance.now(), token = generation;
       var interval = 1500;
-      fp.call("frosted", {revision:revision}, null, 3000).then(async function(m) {
+      fp.call("frosted", {revision:revision, fallbackSource:fallbackSource}, null, 3000).then(async function(m) {
         if (moving || token !== generation) return;
         if (m && m.moving) { interval = 32; return; }
         var fps = Number(m && m.fps);
         interval = m && m.live ? 1000 / (Number.isFinite(fps) && fps > 0 ? Math.min(240, fps) : 30) : 1500;
         var st = root.style;
+        if (m && typeof m.video === "string" && m.video.startsWith("file:") &&
+            [m.w,m.h,m.x,m.y].every(Number.isFinite) && m.w > 0 && m.h > 0) {
+          // WebView's media/compositor pipeline presents decoded video on display refresh,
+          // independent of this low-frequency clock/position synchronization.
+          interval = 100;
+          if (applyVideo(m) && restorePending) { restorePending = false; root.classList.remove("fp-frost-moving"); }
+          return;
+        }
+        if (video) clearVideo();
         if (m && typeof m.revision === "string" &&
             [m.w,m.h,m.x,m.y].every(Number.isFinite) && m.w > 0 && m.h > 0) {
           if (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.image || "")) {
@@ -182,7 +257,7 @@
       if (m.event === "frosted-position") queueFrost();
     });
     window.addEventListener("resize",queueFrost);
-    document.addEventListener("visibilitychange",queueFrost);
+    document.addEventListener("visibilitychange",function(){ if (document.hidden && video) video.pause(); else { videoSynced = false; queueFrost(); } });
     refreshFrost();
   }
   if (liquid && !preview && fp.hasHost) {

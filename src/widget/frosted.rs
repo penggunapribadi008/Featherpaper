@@ -27,22 +27,23 @@ fn texture(path: &Path) -> Option<Texture> {
     let img = ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
     // Blur once at a bounded resolution; no CSS filter or per-frame capture.
     let img = img.thumbnail(640,360).to_rgb8();
-    let sigma = (img.width().max(img.height()) as f32 / 110.0).max(1.5);
+    let sigma = (img.width().max(img.height()) as f32 / 300.0).max(0.65);
     let blurred = image::imageops::blur(&img, sigma);
     let (w,h)=blurred.dimensions();
     let mut bytes=Cursor::new(Vec::new());
     DynamicImage::ImageRgb8(blurred).write_to(&mut bytes,ImageFormat::Jpeg).ok()?;
     Some(Texture{uri:format!("data:image/jpeg;base64,{}",base64(bytes.get_ref())),w,h})
 }
-fn source(index:usize) -> (Option<PathBuf>, Option<(PathBuf,PathBuf)>) {
+fn source(index:usize) -> (Option<PathBuf>, Option<(PathBuf,PathBuf)>, Option<String>) {
     let mut live = None;
+    let mut video = None;
     let still = (|| -> Option<PathBuf> {
     let appdata=PathBuf::from(std::env::var_os("APPDATA")?);
     let fp=appdata.join("Featherpaper");
     let config=std::fs::read_to_string(fp.join("config.json")).ok().and_then(|s|serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
     if config.get("wallpaper_enabled").and_then(Value::as_bool)!=Some(false) {
         if let Some(item)=config.get("assigned").and_then(Value::as_array).and_then(|a|a.get(index)).and_then(Value::as_str) {
-            if super::live_frost::is_video(item) { live = super::live_frost::paths(index, item); }
+            if super::live_frost::is_video(item) { live = super::live_frost::paths(index, item); video = Some(item.to_string()); }
             let hash=item.bytes().fold(0xcbf29ce484222325u64, |a,b|(a^b as u64).wrapping_mul(0x100000001b3));
             let thumb=fp.join("thumbs").join(format!("{hash:016x}-v2.png"));
             if thumb.is_file() {return Some(thumb);}
@@ -57,10 +58,21 @@ fn source(index:usize) -> (Option<PathBuf>, Option<(PathBuf,PathBuf)>) {
     let path:String=key.get_value("WallPaper").ok()?;
     let p=PathBuf::from(path); p.is_file().then_some(p)
     })();
-    (still,live)
+    (still,live,video)
 }
 
-pub(super) unsafe fn material(hwnd:HWND, known:Option<&str>)->Value {
+// Encode configured local media URL, including non-ASCII and reserved characters.
+fn file_url(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut out = if path.starts_with("//") { String::from("file:") } else { String::from("file:///") };
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b,b'/'|b':'|b'-'|b'_'|b'.'|b'~') { out.push(b as char); }
+        else { out.push_str(&format!("%{b:02X}")); }
+    }
+    out
+}
+
+pub(super) unsafe fn material(hwnd:HWND, known:Option<&str>, fallback:Option<&str>)->Value {
     let mut r=RECT::default();
     let mut m=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>() as u32,..Default::default()};
     if GetWindowRect(hwnd,&mut r).is_err() || !GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mut m).as_bool() {return json!({});}
@@ -69,7 +81,7 @@ pub(super) unsafe fn material(hwnd:HWND, known:Option<&str>)->Value {
     let mut monitors=super::dock_monitors();
     monitors.sort_by_key(|q|(q.left,q.top));
     let index=monitors.iter().position(|q|q.left==mon.left&&q.top==mon.top&&q.right==mon.right&&q.bottom==mon.bottom).unwrap_or(0);
-    let (path, live)=source(index);
+    let (path, live, video)=source(index);
     let dpi=GetDpiForWindow(hwnd).max(96) as f64/96.0;
     let mw=(mon.right-mon.left) as f64/dpi; let mh=(mon.bottom-mon.top) as f64/dpi;
     let dx=(r.left-mon.left) as f64/dpi; let dy=(r.top-mon.top) as f64/dpi;
@@ -84,6 +96,19 @@ pub(super) unsafe fn material(hwnd:HWND, known:Option<&str>)->Value {
             if let Some(dir)=demand.parent() {let _=std::fs::create_dir_all(dir);}
             let _=std::fs::write(demand,b"1");
         }
+        if let Some(video) = video.as_deref() {
+            let url = file_url(video);
+            if fallback != Some(url.as_str()) && Path::new(video).is_file() {
+                    let clock = std::fs::read_to_string(frame.with_extension("clock")).ok()
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                    return json!({"live":true,"video":url,"clock":clock,"fps":fps,
+                        "w":mw,"h":mh,"x":-dx,"y":-dy});
+            }
+        }
+        let fallback_path = frame.with_extension("fallback");
+        let fresh = std::fs::metadata(&fallback_path).and_then(|m|m.modified()).ok()
+            .and_then(|t|t.elapsed().ok()).is_some_and(|age|age<Duration::from_secs(1));
+        if !fresh { let _ = std::fs::write(fallback_path,b"1"); }
         if let Ok(meta)=std::fs::metadata(frame) {
             if let Some(stamp)=meta.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()) {
                 let rev=format!("live:{}:{}:{}",frame.display(),stamp.as_nanos(),meta.len());
