@@ -1,0 +1,14 @@
+# Featherpaper 1.2.3 — lighter glass and mini-rack repair
+
+Cumulative patch: includes 1.2.1/1.2.2 multi-monitor taskbar fix. Use on 1.2.0, 1.2.1 or 1.2.2. No user-data migration.
+
+- Windows 10 (and Windows 11 before 22H2): prefer native legacy blur, never fall back to the heavier acrylic on Windows 10. Windows 11 22H2+ uses modern acrylic because legacy blur was removed. Unsupported native policy falls back to transparency. Windows controls native blur radius; existing darkness sliders control tint, not blur radius.
+- Standalone glass widgets now receive a DPI-scaled rounded native window region matching CSS (22px liquid, 20px legacy). The previous version skipped liquid widgets, causing square corners. Region creation is cached by size and radius, and failed clipping disables the requested blur. Dock keeps the existing rounded union; native glass is suspended before changing the frame and during the wide rectangular auto-hide motion region.
+- Native blur temporarily turns off during window dragging and resizing, restoring once the move completes. No added HWND, wallpaper capture, screenshot or CSS screen blur. Win32 accent is undocumented; some DWM versions can still ignore clipping or render transparency instead of blur even when the call succeeds.
+- Mini rack: initialize collapsed size before opening, wait for native resize success before updating the DOM, do not block opening on a blur request, remove expand/collapse scale/fade, and close from actual outside mouse press (native polling only when expanded), not from transient WebView focus loss. Resize failure is surfaced rather than silently treated as success.
+- Dock popup enter/exit animation is disabled when native blur is requested, avoiding mismatch between scaled CSS panel and native region. All other motion settings remain intact. Windows taskbar source is unchanged from 1.2.2.
+
+## Build and verify on Windows
+Close Featherpaper and all widget processes before replacing files. Extract cumulative patch into source root, then run existing Release workflow (`beta-v1.2.3`) or build with `cargo build --release --features widgets,dock,taskbar,lnk --bin featherpaper-widget`. Install the new executable AND updated widget HTML/CSS/JS. No EXE is supplied in this ZIP.
+
+Check: Windows 10 transparency effects enabled, open clock/notes/rack, compare rounded corners over another window, drag and release, check the mini-rack opens on a single click (and closes on an outside click), repeat after disabling glass and at different display scaling, test both monitors/taskbar. If blur is unavailable or still rectangular on that Windows build, disable global glass blur for the immediate workaround. No Windows runtime or Rust toolchain available in this environment; compilation, actual DWM effect, native window input and performance are not verified. JavaScript syntax and isolated mock transitions are checked separately.

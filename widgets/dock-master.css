@@ -219,3 +219,6 @@ html.narrow-dock .dock-popup[data-kind="Mulai"] .start-categories { grid-templat
 .radio-tile:has([aria-pressed="true"]) .radio-details {color:var(--accent-text);}
 .quick-sliders {display:grid;align-content:start;gap:3px;}
 .quick-footer {padding:9px 4px 0;}
+
+/* Native blur must align to the actual panel region, not a scaled HTML panel. */
+html.fp-native-glass .dock-popup:is(.panel-enter,.panel-exit) { animation:none!important; }

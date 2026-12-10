@@ -14,6 +14,7 @@
   // Mode pratinjau (?preview=1): dipakai kartu di tab Widget. Halaman hanya TAMPIL: tidak boleh menulis
   // penyimpanan, tidak mengirim pesan ke program widget, dan memakai data contoh untuk Rak dan Journal.
   var preview = q.get("preview") === "1";
+  if (blurOn && !preview && window.chrome && window.chrome.webview) document.documentElement.classList.add("fp-native-glass");
   if (preview) {
     document.documentElement.classList.add("fp-preview");
     try {

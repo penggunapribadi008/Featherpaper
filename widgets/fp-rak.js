@@ -196,7 +196,7 @@
     var img = cfg.tileNames ? Math.round(s * 0.6) : Math.round(s * 0.74);
     $("tile").style.setProperty("--timg", img + "px");
     $("wrap").classList.toggle("mini-glass",cfg.mini.kind !== "custom");
-    if (collapsed && fp.hasHost && !fp.preview) fp.call("blur",{on:cfg.mini.kind !== "custom"}).catch(function(){});
+    if (collapsed && !changingSize && fp.hasHost && !fp.preview) fp.call("blur",{on:cfg.mini.kind !== "custom"}).catch(function(){});
     mountTileImage($("timg"), cfg.mini);
     $("tname").style.display = cfg.tileNames ? "" : "none";
     $("tname").textContent = label();
@@ -315,8 +315,8 @@
   }
 
   /* ---- mode ringkas: tile persegi, klik untuk membuka ---- */
-  function resizeTile() { var s = tileSize(); return fp.call("resize", { w: s, h: s, place: "collapse" }).catch(function () {}); }
-  var motionCfg = {}, changingSize = false, collapsePending = false;
+  function resizeTile() { var s = tileSize(); return fp.call("resize", { w: s, h: s, place: "collapse" }); }
+  var motionCfg = {}, changingSize = false, miniInit = Promise.resolve();
   function readMotion() {
     return fp.call("read", {path:"Dock/dock.json"}).then(function(result) {
       motionCfg = JSON.parse(result.text || "{}").cfg || {};
@@ -332,39 +332,34 @@
       {duration:duration, easing:"cubic-bezier(.42,0,.58,1)"}).finished.catch(function(){});
   }
   function switchMini(open) {
-    if (MODE !== "mini") return;
-    if (changingSize) {
-      if (!open) collapsePending = true;
-      return;
-    }
-    if (collapsed === !open) return;
+    if (MODE !== "mini" || changingSize || collapsed === !open) return;
     var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s;
     changingSize = true;
-    wrap.style.pointerEvents = "none";
-    animate(wrap, false, 170).then(function() {
-      wrap.classList.add("swap");
+    // No scale/fade transition on a native glass window: the actual HWND
+    // must finish resizing before switching the HTML state. Do not hide the
+    // rack or disable pointer input while a host response is outstanding.
+    return miniInit.catch(function(){}).then(function() {
+      return open ? fp.call("resize", {w:size[0],h:size[1],place:"expand"}) : resizeTile();
+    }).then(function() {
       collapsed = !open;
       hideCtx();
       if (!open) {
         draft = null;
         $("panel").classList.remove("show");
       }
-      var frame = open ? fp.call("resize", {w:size[0],h:size[1],place:"expand"}) : resizeTile();
-      return Promise.all([frame,fp.call("blur",{on:open || cfg.mini.kind !== "custom"})]).catch(function(){});
-    }).then(function() {
-      wrap.classList.toggle("collapsed", !open);
-      if (open) loadItems();
-      else renderTile();
       wrap.classList.remove("swap");
-      return animate(wrap,true,260);
-    }).finally(function() {
-      changingSize = false;
-      wrap.style.pointerEvents = "";
-      if (collapsePending) {
-        collapsePending = false;
-        collapse();
-      }
-    });
+      wrap.classList.toggle("collapsed", collapsed);
+      $("tile").removeAttribute("title");
+      if (open) { renderBoards(); render(); loadItems(); }
+      else renderTile();
+      // Blur is independent of whether opening succeeds. It cannot block or
+      // undo the resize, even if the compositor is unsupported.
+      fp.call("blur", {on:open || cfg.mini.kind !== "custom"}).catch(function(e){console.warn("Glass:",e);});
+    }).catch(function(e) {
+      console.error("Rak mini resize:", e);
+      if (collapsed) { $("tile").title = "Gagal membuka rak: " + e.message; pulse(false); }
+      else toast("Gagal mengubah ukuran rak: " + e.message);
+    }).finally(function() { changingSize = false; });
   }
   function expand() { switchMini(true); }
   function collapse() { switchMini(false); }
@@ -378,8 +373,8 @@
     });
     document.addEventListener("mouseup", function () { var d = down; down = null; if (d && !d.moved && collapsed) expand(); });
     $("collapse").onclick = collapse;
-    // Menutup segera saat fokus hilang (tanpa jeda tambahan).
-    window.addEventListener("blur", function () { if ((!collapsed || changingSize) && cfg.autoClose && !busy) collapse(); });
+    // Close only on an actual outside mouse press from the native host.
+    // Losing WebView focus during resize/composition must never close the rack.
     document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !busy && !$("modal").classList.contains("show")) collapse(); });
     $("tile").addEventListener("contextmenu", function (e) {
       e.preventDefault();
@@ -613,7 +608,7 @@
     saveCfg(); fp.setTint(cfg.tint == null ? fp.defaultTint : cfg.tint);
     $("panel").classList.remove("show"); draft = null;
     sortItems();
-    if (MODE === "mini" && collapsed) resizeTile(); else applyWin();
+    if (MODE === "mini" && collapsed) resizeTile().catch(function(e){console.warn("Rak resize:",e);}); else applyWin();
     renderBoards();
     if (boardChanged) loadItems(); else render();
     toast("Pengaturan diterapkan.", 1800);
@@ -638,19 +633,20 @@
       try { message = JSON.parse(message); } catch (_) { return; }
     }
     if (message && message.event === "widget-close") closeRack(true);
+    if (message && message.event === "mini-outside" && MODE === "mini" && !collapsed && !changingSize && cfg.autoClose && !busy) collapse();
   });
   fp.setTint(cfg.tint == null ? fp.defaultTint : cfg.tint);
   if (!fp.hasHost) {
     $("body").innerHTML = '<div class="empty"><b>Rak berjalan lewat Featherpaper</b>Nyalakan widget ini dari tab Widget di aplikasi.</div>';
   } else {
-    readMotion().then(function(){
-      if (MODE === "mini") {
-        resizeTile().then(function(){renderTile();animate($("wrap"),true,260);});
-      } else {
-        applyWin();
-        animate($("wrap"),true,300);
-      }
-    });
+    if (MODE === "mini") {
+      // Initialize immediately, not after the asynchronous motion settings read.
+      // A click during startup waits for this first resize before expanding.
+      miniInit = resizeTile().then(function(){ if (collapsed) renderTile(); }).catch(function(e){console.warn("Rak init:",e);});
+      readMotion();
+    } else {
+      readMotion().then(function(){applyWin();animate($("wrap"),true,300);});
+    }
     if (!fp.preview) setInterval(readMotion,5000);
     fp.call("root").then(function (r) { rootAbs = r.path || ""; renderTile(); }).catch(function () {});
     loadBoards().catch(function (e) { toast("Gagal memuat: " + e.message, 8000); });

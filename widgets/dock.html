@@ -323,7 +323,7 @@
   function closePanel(){
     if(!panel)return;trayContext=null;var old=panel;panel=null;closingPanel=old;if(old.dispose)old.dispose();if(old.cancel)old.cancel({id:0});
     $("popup").classList.remove("panel-enter","panel-pending");$("popup").classList.add("panel-exit");
-    layout();clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},panelDuration(180));
+    layout();clearTimeout(panelCloseTimer);panelCloseTimer=setTimeout(function(){closingPanel=null;$("popup").hidden=true;$("popup").classList.remove("panel-exit");if(!drag&&grp.un.map(function(g){return g.key;}).join("|")!==lastStruct)render();else layout();scheduleHide();},fp.blurOn && !previewing ? 0 : panelDuration(180));
   }
   function togglePanel(title,fn){if(panel && $("popTitle").textContent===title){closePanel();return;}fn();}
   $("popClose").onclick=closePanel;document.addEventListener("keydown",function(e){if(e.key==="Escape")closePanel();});window.addEventListener("blur",function(){if(!previewing)setTimeout(function(){if(!document.hasFocus()&&trayContext!==panel&&!dropActive)closePanel();},120);});

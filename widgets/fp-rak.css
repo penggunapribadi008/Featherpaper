@@ -101,3 +101,6 @@ html.fp-liquid :is(.boards button, .lockbtn, .lockc):hover { color: var(--fg); }
 .ctile .timg { transition: filter 140ms ease; }
 html[data-motion="off"] .tile, html[data-motion="off"] .ctile .timg { transition: none; }
 html[data-motion="off"] .timg:is(.pulse, .shake) { animation: none; }
+
+/* Native 22px window clip also applies to custom-image mini tiles. */
+html.fp-liquid .wrap.collapsed { border-radius:22px; }

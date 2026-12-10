@@ -22,7 +22,7 @@
 
 #![windows_subsystem = "windows"]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -76,6 +76,12 @@ const TIMER_PREVIEW: usize = 6;
 const TIMER_DOCK_OUTSIDE: usize = 7;
 const TIMER_WIDGET_CLOSE: usize = 8;
 const TIMER_DOCK_PRESENCE: usize = 9;
+const TIMER_MINI_OUTSIDE: usize = 10;
+static MINI_OUTSIDE_DOWN: AtomicBool = AtomicBool::new(false);
+static ROUND_OK: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static ROUND_SIZE: Cell<Option<(i32,i32,i32)>> = const { Cell::new(None) };
+}
 static WIDGET_CLOSING: AtomicBool = AtomicBool::new(false);
 static DOCK_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static DOCK_CHILDREN: Mutex<Vec<(usize, std::process::Child)>> = Mutex::new(Vec::new());
@@ -104,7 +110,7 @@ const IGNORED_CLASSES: &[&str] = &[
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Widget sedang tertutup jendela fullscreen (render dimatikan).
 static COVERED: AtomicBool = AtomicBool::new(false);
-/// Radius sudut (piksel) untuk region jendela di Windows 10. 0 = tidak dibulatkan lewat region.
+/// Radius sudut (CSS px); scale mengikuti DPI saat region dibuat.
 static ROUND_R: AtomicI32 = AtomicI32::new(0);
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static BEEPS_LEFT: AtomicU32 = AtomicU32::new(0);
@@ -262,10 +268,9 @@ fn windows_build() -> u32 {
     }
 }
 
-/// Apply native glass directly to the existing widget HWND on Windows 10/11.
-/// The accent API is undocumented. Prefer acrylic on Windows 10 1809+;
-/// older builds (and a rejected acrylic policy) can try legacy blur.
-/// State 2 preserves alpha composition for the collapsed mini-rack/auto-hide.
+/// Lightweight native blur on Windows 10. Avoid Acrylic state 4 on Windows 10:
+/// it can block interactive window movement. Windows 11 22H2+ removed legacy
+/// blur, so only there try modern acrylic. Neither path guarantees DWM output.
 unsafe fn apply_accent(hwnd: HWND, on: bool) -> bool {
     let Some(addr) = dll_proc("user32.dll", b"SetWindowCompositionAttribute\0") else { return false; };
     let f: SetCompositionAttrFn = std::mem::transmute(addr);
@@ -277,48 +282,54 @@ unsafe fn apply_accent(hwnd: HWND, on: bool) -> bool {
         };
         f(hwnd, &mut data).as_bool()
     };
-    if on {
-        let build = windows_build();
-        // A nonzero ABGR alpha is required for acrylic. Keep tint subtle;
-        // the HTML's independent dock/panel darkness sliders remain in charge.
-        if build == 0 || build >= 17763 {
-            let flags = if build >= 22621 { 2 } else { 0 };
-            if apply(AccentPolicy { state: 4, flags, color: 0x10202020, anim: 0 }) { return true; }
-            if flags != 0 && apply(AccentPolicy { state: 4, flags: 0, color: 0x10202020, anim: 0 }) { return true; }
-        }
-        // Legacy native blur is best-effort, particularly on Windows 11 22H2+.
-        if apply(AccentPolicy { state: 3, flags: 2, color: 0, anim: 0 }) { return true; }
-        if apply(AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }) { return true; }
-        // Keep WebView alpha usable if neither blur policy is accepted.
-        let _ = apply(AccentPolicy { state: 2, flags: 2, color: 0x0100_0000, anim: 0 });
-        false
-    } else {
-        apply(AccentPolicy { state: 2, flags: 2, color: 0x0100_0000, anim: 0 })
+    if !on {
+        return apply(AccentPolicy { state: 2, flags: 0, color: 0x0100_0000, anim: 0 });
     }
+    let build = windows_build();
+    if build < 22621 {
+        // No tint from DWM; the widget CSS owns glass darkness independently.
+        if apply(AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }) { return true; }
+    } else if apply(AccentPolicy { state: 4, flags: 2, color: 0x10202020, anim: 0 }) {
+        return true;
+    }
+    // No heavy acrylic fallback on Windows 10. Keep transparency if unsupported.
+    let _ = apply(AccentPolicy { state: 2, flags: 0, color: 0x0100_0000, anim: 0 });
+    false
 }
 
 unsafe fn refresh_widget_backdrop(hwnd: HWND) {
     let mut rect = RECT::default();
-    let shape = if WIDGET_BLUR.load(Ordering::Relaxed) && GetClientRect(hwnd,&mut rect).is_ok() {
+    let shape = if WIDGET_BLUR.load(Ordering::Relaxed) && ROUND_OK.load(Ordering::Relaxed) && GetClientRect(hwnd,&mut rect).is_ok() {
         let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-        Some(backdrop::Shape {rect, radius:(22.0*scale).round() as i32})
-    } else {
-        None
-    };
+        Some(backdrop::Shape {rect, radius:(ROUND_R.load(Ordering::Relaxed) as f32 * scale).round() as i32})
+    } else { None };
     backdrop::set(hwnd,[shape,None]);
 }
 
-/// Windows 10 tidak membulatkan sudut jendela sendiri: potong lewat region supaya blur ikut membulat.
+/// Clip every standalone glass widget (including liquid widgets) to the CSS
+/// radius. Cache dimensions so moving the window never rebuilds its GDI region.
 unsafe fn apply_round_region(hwnd: HWND) {
-    let r = ROUND_R.load(Ordering::Relaxed);
-    if r <= 0 {
+    let logical = ROUND_R.load(Ordering::Relaxed);
+    if logical <= 0 { return; }
+    let mut rc = RECT::default();
+    if GetClientRect(hwnd, &mut rc).is_err() { ROUND_OK.store(false, Ordering::Relaxed); return; }
+    let r = (logical as f32 * GetDpiForWindow(hwnd).max(96) as f32 / 96.0).round() as i32;
+    let key = (rc.right, rc.bottom, r);
+    if ROUND_SIZE.with(|last| last.get() == Some(key)) { return; }
+    ROUND_OK.store(false, Ordering::Relaxed);
+    if rc.right <= 0 || rc.bottom <= 0 { ROUND_SIZE.with(|last| last.set(None)); return; }
+    // SetWindowRgn takes ownership only after success. Set the cache before
+    // calling Win32 because region changes may send synchronous messages.
+    let rgn = CreateRoundRectRgn(0, 0, rc.right, rc.bottom, r * 2, r * 2);
+    if rgn.is_invalid() { ROUND_SIZE.with(|last| last.set(None)); return; }
+    ROUND_SIZE.with(|last| last.set(Some(key)));
+    if SetWindowRgn(hwnd, rgn, true) == 0 {
+        ROUND_SIZE.with(|last| last.set(None));
+        let _ = DeleteObject(rgn);
+        log_error("Failed to clip widget glass to rounded region");
         return;
     }
-    let mut rc = RECT::default();
-    if GetClientRect(hwnd, &mut rc).is_ok() {
-        let rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, r * 2, r * 2);
-        let _ = SetWindowRgn(hwnd, rgn, true);
-    }
+    ROUND_OK.store(true, Ordering::Relaxed);
 }
 
 /// Blur dinyalakan kecuali pengguna mematikannya di Pengaturan (config.json: glass_no_blur).
@@ -582,14 +593,14 @@ unsafe fn dropped_paths(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<
 /// Ubah ukuran jendela widget (dalam piksel 96-DPI), posisi kiri-atas tetap.
 /// Ubah ukuran jendela widget (piksel 96-DPI) dan, kalau diminta, tempatkan di area kerja monitor:
 /// mode 1 = tengah bawah (di atas taskbar, jarak `margin`), mode 2 = tengah layar, 0 = posisi kiri-atas tetap.
-unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
+unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) -> Result<(), String> {
     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
     let pw = (w.clamp(60, 3000) as f32 * scale) as i32;
     let ph = (h.clamp(if is_dock(){8}else{30}, 1600) as f32 * scale) as i32;
     let mut r = RECT::default();
-    if GetWindowRect(hwnd, &mut r).is_err() {
-        return;
-    }
+    GetWindowRect(hwnd, &mut r).map_err(|e| e.to_string())?;
+    let old_saved = SAVED_POS.lock().ok().and_then(|g| *g);
+    let old_exp = EXP_POS.lock().ok().and_then(|g| *g);
     let (mut x, mut y) = (r.left, r.top);
     if mode == 4 {
         // Mengecil: tile kembali ke posisi semula, digeser sejauh rak digeser pengguna saat terbuka.
@@ -658,8 +669,13 @@ unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
         }
     }
     if (r.left,r.top,r.right-r.left,r.bottom-r.top) != (x,y,pw,ph) {
-        let _ = SetWindowPos(hwnd, HWND::default(), x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        if let Err(e) = SetWindowPos(hwnd, HWND::default(), x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS) {
+            if let Ok(mut g) = SAVED_POS.lock() { *g = old_saved; }
+            if let Ok(mut g) = EXP_POS.lock() { *g = old_exp; }
+            return Err(e.to_string());
+        }
     }
+    Ok(())
 }
 
 /// Only the built-in dock may resize its native popup frame or change the shell.
@@ -778,7 +794,9 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let pw = n("popW",3000).min(w); let ph = n("popH",1400).min(h-bh);
     let min_h=if req["strip"].as_bool()==Some(true) && req["liquid"].as_bool()==Some(true){8}else{30};
     if w < 60 || h < min_h || bw < 60 || bh < min_h { return Err("ukuran dock tidak valid".into()); }
-    place_window(hwnd,w,h,1,n("margin",60));
+    // Avoid showing the old full-window backdrop while the new region is installed.
+    backdrop::set(hwnd,[None,None]);
+    place_window(hwnd,w,h,1,n("margin",60))?;
     // Alpha composition is configured at window creation; do not reset DWM on every click.
     let mut rc = RECT::default(); GetClientRect(hwnd,&mut rc).map_err(|e| e.to_string())?;
     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
@@ -818,15 +836,18 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
             rect: RECT {left:x,top:pop_top,right:x+px(pw),bottom:pop_bottom},
             radius:px(n("popRadius",30)),
         });
-        if !pop.is_invalid() { let _ = CombineRgn(bar,bar,pop,RGN_OR); let _ = DeleteObject(pop); }
+        if pop.is_invalid() { let _ = DeleteObject(bar); return Err("region panel gagal dibuat".into()); }
+        let _ = CombineRgn(bar,bar,pop,RGN_OR);
+        let _ = DeleteObject(pop);
     }
     if SetWindowRgn(hwnd,bar,true) == 0 { let _ = DeleteObject(bar); return Err("region dock gagal diterapkan".into()); }
     let bar_shape = backdrop::Shape {
         rect: RECT {left:left.max(0),top:bar_bottom-px(bh),right:(left+px(bw)).min(rc.right),bottom:bar_bottom},
         radius:px((bh as f32 * 0.44).round() as i32),
     };
-    // Panel acrylic must not depend on the dock's reveal/auto-hide animation.
-    backdrop::set(hwnd, [blur.then_some(bar_shape), popup_shape.filter(|_| blur_allowed && req["popBlur"].as_bool().unwrap_or(true))]);
+    // The animated expanded hit region is rectangular: never enable native
+    // backdrop on that temporary region. Restore it only on the final rounded union.
+    backdrop::set(hwnd, [(!moving && blur).then_some(bar_shape), popup_shape.filter(|_| !moving && !strip && blur_allowed && req["popBlur"].as_bool().unwrap_or(true))]);
     if GetPropW(hwnd, w!("FeatherpaperDockFrameReady")).0.is_null() {
         SetPropW(hwnd, w!("FeatherpaperDockFrameReady"), HANDLE(1usize as *mut _))
             .map_err(|e| format!("Gagal menandai Dock siap: {e}"))?;
@@ -911,8 +932,25 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
             _ => 0,
         };
         let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
-        place_window(hwnd, w, h, mode, margin);
-        Ok(serde_json::json!({}))
+        let glass_resize = !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0;
+        if glass_resize { backdrop::pause(hwnd); }
+        let resized = place_window(hwnd, w, h, mode, margin);
+        if glass_resize {
+            apply_round_region(hwnd);
+            refresh_widget_backdrop(hwnd);
+            backdrop::resume(hwnd);
+        }
+        resized.map(|_| {
+            if NAME.get().is_some_and(|name| name.split('~').next() == Some("rak-mini")) {
+                if mode == 3 {
+                    // Ignore the mouse button that initiated opening. Only a NEW
+                    // outside press can close the expanded rack.
+                    MINI_OUTSIDE_DOWN.store(GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0, Ordering::Relaxed);
+                    let _ = SetTimer(hwnd,TIMER_MINI_OUTSIDE,50,None);
+                } else if mode == 4 { let _ = KillTimer(hwnd,TIMER_MINI_OUTSIDE); }
+            }
+            serde_json::json!({})
+        })
     } else if matches!(op.as_str(), "docklimits" | "dockframe") && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         if op == "docklimits" { dock_limits(hwnd) } else { dock_frame(hwnd,&req) }
     } else if op == "blur" {
@@ -1060,7 +1098,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             });
             apply_round_region(hwnd);
-            if !is_dock() && WIDGET_BLUR.load(Ordering::Relaxed) {
+            if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 {
                 refresh_widget_backdrop(hwnd);
             }
             LRESULT(0)
@@ -1096,6 +1134,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 TIMER_COVER => {
                     let _ = KillTimer(hwnd, TIMER_COVER);
                     update_cover(hwnd);
+                }
+                TIMER_MINI_OUTSIDE => {
+                    let pressed = GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0;
+                    let previous = MINI_OUTSIDE_DOWN.swap(pressed, Ordering::Relaxed);
+                    if pressed && !previous {
+                        let mut pt=POINT::default();
+                        if GetCursorPos(&mut pt).is_ok() {
+                            let hit=WindowFromPoint(pt);
+                            if hit!=hwnd && GetAncestor(hit,GA_ROOT)!=hwnd { post_widget_event("mini-outside"); }
+                        }
+                    }
                 }
                 TIMER_DOCK_OUTSIDE => {
                     if is_dock() && DOCK_PANEL_OPEN.load(Ordering::Relaxed) && (GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0) {
@@ -1147,7 +1196,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        WM_ENTERSIZEMOVE => {
+            if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 { backdrop::pause(hwnd); }
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => {
+            if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 {
+                apply_round_region(hwnd);
+                refresh_widget_backdrop(hwnd);
+                backdrop::resume(hwnd);
+            }
             save_pos(hwnd);
             LRESULT(0)
         }
@@ -1446,7 +1504,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             std::mem::size_of::<i32>() as u32,
         );
             if anchor_mode != 0 {
-                place_window(hwnd, bw, bh, anchor_mode, anchor_margin);
+                let _ = place_window(hwnd, bw, bh, anchor_mode, anchor_margin);
             }
             if topmost {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1454,15 +1512,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if glass && !preview {
                 // Standard redirected HWND: initialize alpha before attaching WebView2.
                 backdrop::set(hwnd, [None, None]);
-                if blur && !matches!(base_name.as_str(), "dock" | "rak-mini") {
-                    WIDGET_BLUR.store(true,Ordering::Relaxed);
-                    refresh_widget_backdrop(hwnd);
-                }
-                // Explicit rounding clips native acrylic to the widget, including Windows 11.
-                // Dock uses its own union region; liquid mini-rack retains its existing shape handling.
-                if !liquid_surface {
-                    ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
+                // CSS radius: liquid 22px, legacy 20px. Dock has a dynamic union.
+                // Set the shape BEFORE enabling native blur, including rak-mini.
+                if base_name != "dock" {
+                    ROUND_R.store(if liquid_surface { 22 } else { 20 }, Ordering::Relaxed);
                     apply_round_region(hwnd);
+                    if blur && base_name != "rak-mini" {
+                        WIDGET_BLUR.store(true,Ordering::Relaxed);
+                        refresh_widget_backdrop(hwnd);
+                    }
                 }
             }
             hwnd
@@ -1562,8 +1620,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         if PREVIEW.load(Ordering::Relaxed) {
                             // Pratinjau hanya menampilkan: semua pesan dari halaman diabaikan.
                         } else if text == "drag" {
+                            let glass_drag = !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0;
+                            if glass_drag { backdrop::pause(hwnd); }
                             let _ = ReleaseCapture();
                             SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                            if glass_drag { backdrop::resume(hwnd); }
                         } else if matches!(text.as_str(), "close" | "close-animated") {
                             if text == "close" {
                                 write_closed_marker();
