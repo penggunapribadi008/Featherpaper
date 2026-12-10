@@ -15,7 +15,6 @@ thread_local! {
 }
 
 pub(super) unsafe fn set(hwnd: HWND, shapes: [Option<Shape>; 2]) {
-    if super::windows_build() < 22000 { return; }
     let enabled = shapes.iter().flatten().any(|shape| {
         shape.rect.right > shape.rect.left && shape.rect.bottom > shape.rect.top
     });
@@ -29,7 +28,7 @@ pub(super) unsafe fn set(hwnd: HWND, shapes: [Option<Shape>; 2]) {
             // Do not cache failures as success. The next real frame can retry.
             REPORTED.with(|flag| {
                 if !flag.replace(true) {
-                    super::log_error("Native acrylic policy failed; check Windows transparency settings");
+                    super::log_error("Native glass policy failed (acrylic/blur); check Windows transparency settings");
                 }
             });
         }

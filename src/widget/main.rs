@@ -262,9 +262,9 @@ fn windows_build() -> u32 {
     }
 }
 
-/// Use desktop acrylic directly on the widget HWND (Windows 11). The policy
-/// is undocumented; state 4 is used instead of legacy blur state 3, which is
-/// no longer reliable on Windows 11 22H2+. CSS owns the visible tint.
+/// Apply native glass directly to the existing widget HWND on Windows 10/11.
+/// The accent API is undocumented. Prefer acrylic on Windows 10 1809+;
+/// older builds (and a rejected acrylic policy) can try legacy blur.
 /// State 2 preserves alpha composition for the collapsed mini-rack/auto-hide.
 unsafe fn apply_accent(hwnd: HWND, on: bool) -> bool {
     let Some(addr) = dll_proc("user32.dll", b"SetWindowCompositionAttribute\0") else { return false; };
@@ -278,13 +278,18 @@ unsafe fn apply_accent(hwnd: HWND, on: bool) -> bool {
         f(hwnd, &mut data).as_bool()
     };
     if on {
-        // A nonzero ABGR alpha is required for acrylic. Use a neutral tint;
+        let build = windows_build();
+        // A nonzero ABGR alpha is required for acrylic. Keep tint subtle;
         // the HTML's independent dock/panel darkness sliders remain in charge.
-        let flags = if windows_build() >= 22621 { 2 } else { 0 };
-        if apply(AccentPolicy { state: 4, flags, color: 0x10202020, anim: 0 }) { return true; }
-        if flags != 0 && apply(AccentPolicy { state: 4, flags: 0, color: 0x10202020, anim: 0 }) { return true; }
-        if windows_build() < 22621 && apply(AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }) { return true; }
-        // Keep WebView alpha usable if native acrylic is unavailable.
+        if build == 0 || build >= 17763 {
+            let flags = if build >= 22621 { 2 } else { 0 };
+            if apply(AccentPolicy { state: 4, flags, color: 0x10202020, anim: 0 }) { return true; }
+            if flags != 0 && apply(AccentPolicy { state: 4, flags: 0, color: 0x10202020, anim: 0 }) { return true; }
+        }
+        // Legacy native blur is best-effort, particularly on Windows 11 22H2+.
+        if apply(AccentPolicy { state: 3, flags: 2, color: 0, anim: 0 }) { return true; }
+        if apply(AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }) { return true; }
+        // Keep WebView alpha usable if neither blur policy is accepted.
         let _ = apply(AccentPolicy { state: 2, flags: 2, color: 0x0100_0000, anim: 0 });
         false
     } else {
@@ -1304,7 +1309,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let liquid_surface = base_name == "dock" || meta_content(&html_text, "fp-surface").as_deref() == Some("liquid");
-    let blur = glass && blur_enabled() && windows_build()>=22000;
+    let blur = glass && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1448,8 +1453,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             if glass && !preview {
                 // Standard redirected HWND: initialize alpha before attaching WebView2.
-                if windows_build()<22000 { let _ = apply_accent(hwnd, false); }
-                else { backdrop::set(hwnd, [None, None]); }
+                backdrop::set(hwnd, [None, None]);
                 if blur && !matches!(base_name.as_str(), "dock" | "rak-mini") {
                     WIDGET_BLUR.store(true,Ordering::Relaxed);
                     refresh_widget_backdrop(hwnd);
