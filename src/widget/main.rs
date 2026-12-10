@@ -272,38 +272,19 @@ fn windows_build() -> u32 {
     }
 }
 
-/// Lightweight native blur on Windows 10. Avoid Acrylic state 4 on Windows 10:
-/// it can block interactive window movement. Windows 11 22H2+ removed legacy
-/// blur, so only there try modern acrylic. Neither path guarantees DWM output.
-unsafe fn apply_accent(hwnd: HWND, on: bool) -> bool {
+/// Configure the HWND sampling support or transparent tint only. States 3/4
+/// are intentionally not used: they blur the entire rectangular HWND.
+unsafe fn set_accent_state(hwnd: HWND, state: u32, color: u32) -> bool {
     let Some(addr) = dll_proc("user32.dll", b"SetWindowCompositionAttribute\0") else { return false; };
     let f: SetCompositionAttrFn = std::mem::transmute(addr);
-    let apply = |mut accent: AccentPolicy| {
-        let mut data = CompositionAttrData {
-            attr: 19,
-            data: (&mut accent as *mut AccentPolicy).cast(),
-            size: std::mem::size_of::<AccentPolicy>(),
-        };
-        f(hwnd, &mut data).as_bool()
-    };
-    if !on {
-        return apply(AccentPolicy { state: 2, flags: 0, color: 0x0100_0000, anim: 0 });
-    }
-    let build = windows_build();
-    if build < 22621 {
-        // No tint from DWM; the widget CSS owns glass darkness independently.
-        if apply(AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }) { return true; }
-    } else if apply(AccentPolicy { state: 4, flags: 2, color: 0x10202020, anim: 0 }) {
-        return true;
-    }
-    // No heavy acrylic fallback on Windows 10. Keep transparency if unsupported.
-    let _ = apply(AccentPolicy { state: 2, flags: 0, color: 0x0100_0000, anim: 0 });
-    false
+    let mut accent = AccentPolicy { state, flags: 0, color, anim: 0 };
+    let mut data = CompositionAttrData { attr: 19, data: (&mut accent as *mut AccentPolicy).cast(), size: std::mem::size_of::<AccentPolicy>() };
+    f(hwnd, &mut data).as_bool()
 }
 
 unsafe fn refresh_widget_backdrop(hwnd: HWND) {
     let mut rect = RECT::default();
-    let shape = if WIDGET_BLUR.load(Ordering::Relaxed) && ROUND_OK.load(Ordering::Relaxed) && GetClientRect(hwnd,&mut rect).is_ok() {
+    let shape = if WIDGET_BLUR.load(Ordering::Relaxed) && BLUR_ALLOWED.load(Ordering::Relaxed) && GetClientRect(hwnd,&mut rect).is_ok() {
         let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
         Some(backdrop::Shape {rect, radius:(ROUND_R.load(Ordering::Relaxed) as f32 * scale).round() as i32})
     } else { None };
@@ -319,7 +300,7 @@ unsafe fn apply_round_region(hwnd: HWND) {
     if GetClientRect(hwnd, &mut rc).is_err() { ROUND_OK.store(false, Ordering::Relaxed); return; }
     // The GDI region only trims invisible outer corners. Leave a few CSS pixels
     // around the visible rounded curve so WebView2 antialiasing owns the edge.
-    let logical = if BLUR_ALLOWED.load(Ordering::Relaxed) { logical } else { (logical - 4).max(1) };
+    let logical = (logical - 4).max(1); // GPU/CSS owns the antialiased edge
     let r = (logical as f32 * GetDpiForWindow(hwnd).max(96) as f32 / 96.0).round() as i32;
     let key = (rc.right, rc.bottom, r);
     if ROUND_SIZE.with(|last| last.get() == Some(key)) { return; }
@@ -1103,6 +1084,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
 
+        WM_DPICHANGED if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 => {
+            // Keep the native brush radius synchronized with the CSS radius
+            // after moving between monitors with different DPI scales.
+            if lparam.0 != 0 {
+                let suggested = &*(lparam.0 as *const RECT);
+                let _ = SetWindowPos(hwnd, HWND::default(), suggested.left, suggested.top,
+                    suggested.right - suggested.left, suggested.bottom - suggested.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            apply_round_region(hwnd);
+            refresh_widget_backdrop(hwnd);
+            LRESULT(0)
+        }
+
         // Mode wallpaper: ikuti jendela wall milik engine (tutup kalau engine sudah hilang, samakan ukuran,
         // dan matikan render saat wall disembunyikan engine karena tertutup jendela lain).
         WM_TIMER => {
@@ -1366,10 +1361,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let liquid_surface = base_name == "dock" || meta_content(&html_text, "fp-surface").as_deref() == Some("liquid");
-    // Windows 10 accent blur can extend beyond SetWindowRgn. Prefer a true
-    // transparent tint there, never a fake capture or a second window.
-    // Dock is tint-only on all Windows versions for stable resizing.
-    let blur = glass && base_name != "dock" && windows_build() >= 22000 && blur_enabled();
+    // Rounded host-backdrop geometry needs Windows 10 1809+.
+    // Dock stays tint-only; other glass widgets use the GPU-clipped backdrop.
+    let blur = glass && base_name != "dock" && windows_build() >= 17763 && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1512,14 +1506,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             if glass && !preview {
-                // Standard redirected HWND: initialize alpha before attaching WebView2.
-                backdrop::set(hwnd, [None, None]);
-                // CSS radius: liquid 22px, legacy 20px. Dock has a dynamic union.
-                // Set the shape BEFORE enabling native blur, including rak-mini.
+                // Standard redirected HWND; tint-only for Dock and as fallback.
+                let _ = set_accent_state(hwnd, 2, 0x0100_0000);
                 if base_name != "dock" {
-                    ROUND_R.store(if liquid_surface { 22 } else { 20 }, Ordering::Relaxed);
+                    ROUND_R.store(if liquid_surface || base_name == "dock-manager" { 22 } else { 20 }, Ordering::Relaxed);
                     apply_round_region(hwnd);
-                    if blur && base_name != "rak-mini" {
+                    let ready = blur && backdrop::initialize(hwnd);
+                    BLUR_ALLOWED.store(ready, Ordering::Relaxed);
+                    if ready && base_name != "rak-mini" {
                         WIDGET_BLUR.store(true,Ordering::Relaxed);
                         refresh_widget_backdrop(hwnd);
                     }
@@ -1648,6 +1642,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )?;
 
         let mut url = file_url;
+        if glass && !preview && !BLUR_ALLOWED.load(Ordering::Relaxed) {
+            url = url.replace("?blur=1", "?blur=0");
+        }
         if wallpaper_mode {
             // Peta folder HTML ke alamat virtual https supaya fetch(), modul ES, dan file lokal lain bisa dimuat
             // (di file:// semuanya diblokir). Kalau pemetaan gagal, pakai file:// biasa.

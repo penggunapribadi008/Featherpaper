@@ -1,6 +1,6 @@
 [package]
 name = "featherpaper"
-version = "1.2.4"
+version = "1.2.5"
 edition = "2021"
 build = "build.rs"
 
@@ -45,6 +45,9 @@ winreg = "0.52"
 version = "0.58"
 features = [
     "Foundation_Collections",
+    "Foundation_Numerics",
+    "UI_Composition_Desktop",
+    "Win32_System_WinRT_Composition",
     "System",
     "Devices_Radios",
     "UI_Notifications_Management",
