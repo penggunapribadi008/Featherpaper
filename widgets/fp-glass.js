@@ -29,7 +29,11 @@
     defaultTint: liquid ? (blurOn ? 48 : 76) : blurOn ? 45 : 78,
     preview: preview,
     inst: (/^[A-Za-z0-9_-]*$/.test(q.get("inst") || "") ? (q.get("inst") || "") : ""),
-    post: function (m) { if (preview) return; try { window.chrome.webview.postMessage(m); } catch (e) {} },
+    post: function (m) {
+      if (preview) return;
+      if (m === "drag" && fp.suspendFrost) fp.suspendFrost();
+      try { window.chrome.webview.postMessage(m); } catch (e) { if (m === "drag" && fp.resumeFrost) fp.resumeFrost(); }
+    },
     setTint: function (pct) {
       var v = Math.min(90, Math.max(10, Number(pct) || fp.defaultTint));
       document.documentElement.style.setProperty("--a", String(v / 100));
@@ -88,6 +92,7 @@
     var p = pending[m.id];
     if (!p) return;
     delete pending[m.id];
+    clearTimeout(p.timer);
     if (m.ok) p.res(m.data); else p.rej(new Error(m.error || "gagal"));
   }
   try { window.chrome.webview.addEventListener("message", onMessage); } catch (_) {}
@@ -102,36 +107,82 @@
         if (files && wv.postMessageWithAdditionalObjects) wv.postMessageWithAdditionalObjects(msg, files);
         else wv.postMessage(msg);
       } catch (err) { delete pending[id]; rej(err); return; }
-      setTimeout(function () {
+      if (!pending[id]) return;
+      pending[id].timer = setTimeout(function () {
         if (pending[id]) { delete pending[id]; rej(new Error("waktu habis")); }
       }, timeoutMs || 20000);
     });
   };
-  // A pre-blurred wallpaper is an ordinary background image, never an overlay.
-  // The host sends it once per completed move/resize, not while dragging.
+  // Shared live wallpaper texture. A single in-flight request per widget; the
+  // engine only produces frames while a widget requests them. CSS clips the panel.
   if (blurOn && !preview && fp.hasHost) {
-    var frostSeq = 0, frostTimer;
+    var frostTimer, frostBusy = false, frostAgain = false, revision = "";
+    var moving = false, generation = 0, restorePending = false;
+    var root = document.documentElement;
+    fp.suspendFrost = function () {
+      if (moving) return;
+      moving = true; generation++; restorePending = false; frostAgain = false;
+      clearTimeout(frostTimer);
+      root.classList.add("fp-frost-moving");
+    };
+    fp.resumeFrost = function () {
+      if (!moving) return;
+      moving = false; generation++; restorePending = true;
+      scheduleFrost(0);
+    };
+    function scheduleFrost(ms) {
+      clearTimeout(frostTimer);
+      if (!moving) frostTimer = setTimeout(refreshFrost, ms);
+    }
     function refreshFrost() {
-      var seq = ++frostSeq;
-      fp.call("frosted", {}, null, 5000).then(function(m) {
-        if (seq !== frostSeq) return;
-        var st = document.documentElement.style;
-        if (m && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.image || "") &&
+      if (moving) return;
+      if (frostBusy) { frostAgain = true; return; }
+      if (document.hidden) { scheduleFrost(1000); return; }
+      frostBusy = true;
+      var started = performance.now(), token = generation;
+      var interval = 1500;
+      fp.call("frosted", {revision:revision}, null, 3000).then(async function(m) {
+        if (moving || token !== generation) return;
+        if (m && m.moving) { interval = 32; return; }
+        var fps = Number(m && m.fps);
+        interval = m && m.live ? 1000 / (Number.isFinite(fps) && fps > 0 ? Math.min(240, fps) : 30) : 1500;
+        var st = root.style;
+        if (m && typeof m.revision === "string" &&
             [m.w,m.h,m.x,m.y].every(Number.isFinite) && m.w > 0 && m.h > 0) {
-          st.setProperty("--fp-frost-image", 'url("' + m.image + '")');
-          st.setProperty("--fp-frost-size", m.w + "px " + m.h + "px");
-          st.setProperty("--fp-frost-position", m.x + "px " + m.y + "px");
+          if (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.image || "")) {
+            // Decode before swapping; a response from before the drag must never repaint.
+            var next = new Image();
+            next.src = m.image;
+            try { await next.decode(); } catch (_) { interval = Math.min(interval, 100); return; }
+            if (moving || token !== generation) return;
+            st.setProperty("--fp-frost-image", 'url("' + m.image + '")');
+            revision = m.revision;
+          }
+          if (revision === m.revision) {
+            st.setProperty("--fp-frost-size", m.w + "px " + m.h + "px");
+            st.setProperty("--fp-frost-position", m.x + "px " + m.y + "px");
+          }
         } else {
+          revision = "";
           ["--fp-frost-image","--fp-frost-size","--fp-frost-position"].forEach(function(k){st.removeProperty(k);});
         }
-      }).catch(function(){});
+        if (restorePending) { restorePending = false; root.classList.remove("fp-frost-moving"); }
+      }).catch(function(){ if (!moving && token === generation) { interval = 250; } }).finally(function(){
+        frostBusy = false;
+        var again = frostAgain || token !== generation; frostAgain = false;
+        scheduleFrost(again ? 0 : Math.max(0, interval - (performance.now() - started)));
+      });
     }
-    function queueFrost() { clearTimeout(frostTimer); frostTimer=setTimeout(refreshFrost,140); }
+    function queueFrost() { if (!moving) scheduleFrost(0); }
     window.chrome.webview.addEventListener("message",function(e){
       var m=e.data; if(typeof m==="string") {try{m=JSON.parse(m);}catch(_){return;}}
-      if(m && m.event==="frosted-position") queueFrost();
+      if (!m) return;
+      if (m.event === "frosted-drag-start") fp.suspendFrost();
+      if (m.event === "frosted-drag-end") fp.resumeFrost();
+      if (m.event === "frosted-position") queueFrost();
     });
     window.addEventListener("resize",queueFrost);
+    document.addEventListener("visibilitychange",queueFrost);
     refreshFrost();
   }
   if (liquid && !preview && fp.hasHost) {

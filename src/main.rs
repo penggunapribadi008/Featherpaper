@@ -22,6 +22,9 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+mod live_frost;
+mod live_frost_worker;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, GUID, PCWSTR};
@@ -255,6 +258,7 @@ struct Wall {
     child: Option<Child>,
     pipe: String,
     paused: bool,
+    frost_active: Arc<AtomicBool>,
     /// Sejak kapan wallpaper ini pause (untuk --free-on-pause).
     paused_since: Option<Instant>,
     opts: PlayOpts,
@@ -728,7 +732,9 @@ fn main() {
                         m.bottom - m.top,
                         child.id()
                     );
-                    walls.push(Wall { index: i, hwnd, video, child: Some(child), pipe, paused: false, paused_since: None, opts });
+                    let frost_active = Arc::new(AtomicBool::new(true));
+                    live_frost_worker::start(i, &video, pipe.clone(), frost_active.clone(), opts.fps);
+                    walls.push(Wall { index: i, hwnd, video, child: Some(child), pipe, paused: false, frost_active, paused_since: None, opts });
                 }
                 Err(e) => {
                     eprintln!("[Monitor {}] gagal menjalankan mpv ({}): {e}", i + 1, mpv.display());
@@ -848,6 +854,7 @@ fn main() {
                                 }
                                 wall.child = Some(child);
                                 wall.paused = false;
+                                wall.frost_active.store(true, Ordering::Relaxed);
                                 wall.paused_since = None;
                                 println!("[Monitor {}] RESUME (mpv dijalankan ulang)", wall.index + 1);
                             }
@@ -876,6 +883,8 @@ fn main() {
                     }
                 }
 
+                wall.frost_active.store(!wall.paused, Ordering::Relaxed);
+
                 // Hitung lama pause; tutup mpv kalau sudah lama (hanya dengan --free-on-pause).
                 if wall.paused {
                     let since = *wall.paused_since.get_or_insert_with(Instant::now);
@@ -893,6 +902,7 @@ fn main() {
         }
 
         // Bersihkan.
+        QUIT.store(true, Ordering::Relaxed);
         println!("Keluar...");
         for wall in walls.iter_mut() {
             if let Some(c) = wall.child.as_mut() {

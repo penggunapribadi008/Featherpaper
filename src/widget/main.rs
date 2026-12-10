@@ -52,6 +52,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod bridge;
 mod frosted;
+#[path = "../live_frost.rs"]
+mod live_frost;
 #[cfg(feature = "dock")]
 mod icons;
 #[cfg(feature = "taskbar")]
@@ -90,6 +92,7 @@ static DOCK_GAP: Mutex<Option<RECT>> = Mutex::new(None);
 static DOCK_IN_GAP: AtomicBool = AtomicBool::new(false);
 static DOCK_MANAGER_OPEN: AtomicBool = AtomicBool::new(false);
 static POSITION_LOCKED: AtomicBool = AtomicBool::new(false);
+static FROST_MOVING: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static DOCK_REGION: Cell<Option<[i32; 13]>> = const { Cell::new(None) };
 }
@@ -882,8 +885,10 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         if op == "docklimits" { dock_limits(hwnd) } else { dock_frame(hwnd,&req) }
     } else if op == "frosted" {
         // Read only the configured wallpaper or its existing thumbnail. No arbitrary path from JS.
-        if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() {
-            Ok(frosted::material(hwnd))
+        if FROST_MOVING.load(Ordering::Relaxed) {
+            Ok(serde_json::json!({"moving":true}))
+        } else if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() {
+            Ok(frosted::material(hwnd, req.get("revision").and_then(|v| v.as_str())))
         } else { Ok(serde_json::json!({})) }
     } else if op == "blur" {
         // Legacy mini-rack bridge: visibility is now handled by CSS classes.
@@ -1134,12 +1139,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        WM_ENTERSIZEMOVE => {
+            if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() {
+                FROST_MOVING.store(true, Ordering::Relaxed);
+                let _ = post_widget_event("frosted-drag-start");
+            }
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => {
+            FROST_MOVING.store(false, Ordering::Relaxed);
             if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 {
                 apply_round_region(hwnd);
             }
             save_pos(hwnd);
-            if BLUR_ALLOWED.load(Ordering::Relaxed) { let _ = post_widget_event("frosted-position"); }
+            if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() { let _ = post_widget_event("frosted-drag-end"); }
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -1548,9 +1561,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // Pratinjau hanya menampilkan: semua pesan dari halaman diabaikan.
                         } else if text == "lock|1" || text == "lock|0" {
                             POSITION_LOCKED.store(text == "lock|1", Ordering::Relaxed);
-                        } else if text == "drag" && !POSITION_LOCKED.load(Ordering::Relaxed) {
-                            let _ = ReleaseCapture();
-                            SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                        } else if text == "drag" {
+                            if !POSITION_LOCKED.load(Ordering::Relaxed) {
+                                if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() {
+                                    FROST_MOVING.store(true, Ordering::Relaxed);
+                                    let _ = post_widget_event("frosted-drag-start");
+                                }
+                                let _ = ReleaseCapture();
+                                SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                            }
+                            // Also resume if Windows did not enter the move loop (e.g. a click or a lock race).
+                            FROST_MOVING.store(false, Ordering::Relaxed);
+                            if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() { let _ = post_widget_event("frosted-drag-end"); }
                         } else if matches!(text.as_str(), "close" | "close-animated") {
                             if text == "close" {
                                 write_closed_marker();

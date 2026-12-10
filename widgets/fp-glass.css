@@ -120,3 +120,13 @@ html.fp-frosted .wrap.collapsed.mini-glass {
 }
 /* Custom mini tile without glass stays transparent. */
 html.fp-frosted .wrap.collapsed:not(.mini-glass) { background:transparent; }
+
+/* 1.2.8: during a native move, keep the same rounded panel and tint, but no wallpaper texture. */
+html.fp-frosted.fp-frost-moving .wrap:not(.collapsed),
+html.fp-frosted.fp-frost-moving .wrap.collapsed.mini-glass {
+  background-image: linear-gradient(165deg, rgba(var(--fp-frost-rgb),min(1,calc(var(--fp-frost-tint) + .10))),rgba(var(--fp-frost-rgb),var(--fp-frost-tint))) !important;
+  background-color: transparent !important;
+  background-size: 100% 100% !important;
+  background-position: 0 0 !important;
+  backdrop-filter: none !important;
+}
