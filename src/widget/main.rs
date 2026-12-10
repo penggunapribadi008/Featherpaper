@@ -262,28 +262,33 @@ fn windows_build() -> u32 {
     }
 }
 
-/// Blur di belakang jendela. 3 = ACCENT_ENABLE_BLURBEHIND, 19 = WCA_ACCENTPOLICY. Warna tint dibuat oleh halaman (CSS).
-/// Nyalakan blur kaca (3 = ACCENT_ENABLE_BLURBEHIND) atau buat jendela BENING tanpa blur.
-/// Dipakai Rak mini: tanpa efek kaca saat mengecil menjadi tile, kaca kembali saat membuka.
-/// Penting: JANGAN memakai state 0 (ACCENT_DISABLED). Latar WebView2 bening hanya terlihat bening selama jendela
-/// memakai komposisi alfa lewat accent; dengan state 0 DWM menggambar jendela buram, jadi muncul kotak HITAM
-/// membulat di sekitar tile (bug v1.1.1). State 2 (ACCENT_ENABLE_TRANSPARENTGRADIENT) dengan warna alfa ~0 dan
-/// flags 2 (pakai warna gradasi) tetap memakai komposisi alfa tetapi tanpa blur dan tanpa tint.
-unsafe fn apply_accent(hwnd: HWND, on: bool) {
-    let mut accent = if on {
-        AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }
+/// Use desktop acrylic directly on the widget HWND (Windows 11). The policy
+/// is undocumented; state 4 is used instead of legacy blur state 3, which is
+/// no longer reliable on Windows 11 22H2+. CSS owns the visible tint.
+/// State 2 preserves alpha composition for the collapsed mini-rack/auto-hide.
+unsafe fn apply_accent(hwnd: HWND, on: bool) -> bool {
+    let Some(addr) = dll_proc("user32.dll", b"SetWindowCompositionAttribute\0") else { return false; };
+    let f: SetCompositionAttrFn = std::mem::transmute(addr);
+    let apply = |mut accent: AccentPolicy| {
+        let mut data = CompositionAttrData {
+            attr: 19,
+            data: (&mut accent as *mut AccentPolicy).cast(),
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        f(hwnd, &mut data).as_bool()
+    };
+    if on {
+        // A nonzero ABGR alpha is required for acrylic. Use a neutral tint;
+        // the HTML's independent dock/panel darkness sliders remain in charge.
+        let flags = if windows_build() >= 22621 { 2 } else { 0 };
+        if apply(AccentPolicy { state: 4, flags, color: 0x10202020, anim: 0 }) { return true; }
+        if flags != 0 && apply(AccentPolicy { state: 4, flags: 0, color: 0x10202020, anim: 0 }) { return true; }
+        if windows_build() < 22621 && apply(AccentPolicy { state: 3, flags: 0, color: 0, anim: 0 }) { return true; }
+        // Keep WebView alpha usable if native acrylic is unavailable.
+        let _ = apply(AccentPolicy { state: 2, flags: 2, color: 0x0100_0000, anim: 0 });
+        false
     } else {
-        // Alfa 1/255 (bukan 0 persis) supaya DWM tidak menganggapnya hitam penuh.
-        AccentPolicy { state: 2, flags: 2, color: 0x0100_0000, anim: 0 }
-    };
-    let mut data = CompositionAttrData {
-        attr: 19,
-        data: &mut accent as *mut AccentPolicy as *mut core::ffi::c_void,
-        size: std::mem::size_of::<AccentPolicy>(),
-    };
-    if let Some(addr) = dll_proc("user32.dll", b"SetWindowCompositionAttribute\0") {
-        let f: SetCompositionAttrFn = std::mem::transmute(addr);
-        let _ = f(hwnd, &mut data);
+        apply(AccentPolicy { state: 2, flags: 2, color: 0x0100_0000, anim: 0 })
     }
 }
 
@@ -679,14 +684,18 @@ fn dock_instance_name(i:usize)->String { if i==0 {"dock".into()} else {format!("
 unsafe fn dock_window(i:usize)->Option<HWND> {
     FindWindowW(w!("FeatherpaperWidget"),&HSTRING::from(format!("FeatherpaperWidget-{}",dock_instance_name(i)))).ok()
 }
-/// Refuse to hide Explorer until every assigned monitor has a live, initialized dock.
+/// A successful native dockframe call proves initialization, regardless of
+/// compact height, DPI, or the auto-hide strip. Windows removes properties
+/// when the HWND is destroyed, so a crashed dock cannot remain marked ready.
 unsafe fn dock_all_ready() -> bool {
     let mons=dock_monitors();
     !mons.is_empty() && mons.iter().enumerate().all(|(i,r)| {
         let Some(hwnd)=dock_window(i) else {return false;};
         let mut wr=RECT::default();
         let target=MonitorFromPoint(POINT{x:r.left+(r.right-r.left)/2,y:r.top+(r.bottom-r.top)/2},MONITOR_DEFAULTTONEAREST);
-        GetWindowRect(hwnd,&mut wr).is_ok() && wr.bottom-wr.top>=160 && MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)==target
+        !GetPropW(hwnd, w!("FeatherpaperDockFrameReady")).0.is_null()
+            && GetWindowRect(hwnd,&mut wr).is_ok() && wr.bottom>wr.top && wr.right>wr.left
+            && MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)==target
     })
 }
 fn post_widget_event(event: &str) -> bool {
@@ -772,7 +781,8 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let left = (rc.right-px(bw))/2;
     let liquid = req.get("liquid").and_then(|v|v.as_bool()).unwrap_or(false);
     let strip = liquid && req.get("strip").and_then(|v|v.as_bool()).unwrap_or(false);
-    let blur = BLUR_ALLOWED.load(Ordering::Relaxed) && req["blur"].as_bool().unwrap_or(false) && !strip;
+    let blur_allowed = BLUR_ALLOWED.load(Ordering::Relaxed);
+    let blur = blur_allowed && req["blur"].as_bool().unwrap_or(false) && !strip;
     let moving = req["moving"].as_bool().unwrap_or(false);
     let offset = n("barOffset",60);
     let bar_bottom = rc.bottom-px(offset);
@@ -810,7 +820,12 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
         rect: RECT {left:left.max(0),top:bar_bottom-px(bh),right:(left+px(bw)).min(rc.right),bottom:bar_bottom},
         radius:px((bh as f32 * 0.44).round() as i32),
     };
-    backdrop::set(hwnd, [blur.then_some(bar_shape), popup_shape.filter(|_| blur && req["popBlur"].as_bool().unwrap_or(true))]);
+    // Panel acrylic must not depend on the dock's reveal/auto-hide animation.
+    backdrop::set(hwnd, [blur.then_some(bar_shape), popup_shape.filter(|_| blur_allowed && req["popBlur"].as_bool().unwrap_or(true))]);
+    if GetPropW(hwnd, w!("FeatherpaperDockFrameReady")).0.is_null() {
+        SetPropW(hwnd, w!("FeatherpaperDockFrameReady"), HANDLE(1usize as *mut _))
+            .map_err(|e| format!("Gagal menandai Dock siap: {e}"))?;
+    }
     let open=pw>0 && ph>0;
     if DOCK_PANEL_OPEN.swap(open,Ordering::Relaxed)!=open {
         if open {let _=SetTimer(hwnd,TIMER_DOCK_OUTSIDE,65,None);} else {let _=KillTimer(hwnd,TIMER_DOCK_OUTSIDE);}
@@ -1397,7 +1412,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             format!("FeatherpaperWidget-{name}")
         });
         let hwnd = CreateWindowExW(
-            if preview { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else if glass && windows_build()>=22000 { WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP } else { WS_EX_TOOLWINDOW },
+            if preview { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else { WS_EX_TOOLWINDOW },
             w!("FeatherpaperWidget"),
             &title,
             WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
@@ -1432,13 +1447,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             if glass && !preview {
-                if windows_build()<22000 {apply_accent(hwnd, false);}
+                // Standard redirected HWND: initialize alpha before attaching WebView2.
+                if windows_build()<22000 { let _ = apply_accent(hwnd, false); }
+                else { backdrop::set(hwnd, [None, None]); }
                 if blur && !matches!(base_name.as_str(), "dock" | "rak-mini") {
                     WIDGET_BLUR.store(true,Ordering::Relaxed);
                     refresh_widget_backdrop(hwnd);
                 }
-                // Windows 11 membulatkan sudut sendiri (DWM). Di Windows 10 dibulatkan lewat region (radius 20 px CSS).
-                if !liquid_surface && windows_build() < 22000 {
+                // Explicit rounding clips native acrylic to the widget, including Windows 11.
+                // Dock uses its own union region; liquid mini-rack retains its existing shape handling.
+                if !liquid_surface {
                     ROUND_R.store((20.0 * scale) as i32, Ordering::Relaxed);
                     apply_round_region(hwnd);
                 }
@@ -1659,6 +1677,7 @@ mod dock_frame_tests {
                     "popH":if popup {540}else{0},"popRadius":22})).unwrap();
                 let mut rect=RECT::default();
                 GetWindowRect(hwnd,&mut rect).unwrap();
+                assert!(!GetPropW(hwnd, w!("FeatherpaperDockFrameReady")).0.is_null());
                 assert_eq!((rect.right-rect.left,rect.bottom-rect.top),
                     ((width as f32*scale) as i32,(height as f32*scale) as i32));
             }

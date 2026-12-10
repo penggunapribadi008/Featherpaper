@@ -49,7 +49,6 @@ static HIDDEN_BY_US: AtomicBool = AtomicBool::new(false);
 /// Dock terdaftar sebagai AppBar.
 static APPBAR_ON: AtomicBool = AtomicBool::new(false);
 static RESERVED_HEIGHT: AtomicI32 = AtomicI32::new(0);
-static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(crate) const SHOW_DOCK_START: u32 = WM_APP + 0x33;
 static START_HOST: AtomicIsize = AtomicIsize::new(0);
 static WIN_TAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -444,13 +443,35 @@ fn new_abd() -> APPBARDATA {
     d
 }
 
+unsafe fn primary_tray() -> Option<HWND> {
+    FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok()
+}
+
+unsafe fn set_tray_state(tray: HWND, state: u32) {
+    let mut d = new_abd();
+    d.hWnd = tray;
+    d.lParam = LPARAM(state as isize);
+    SHAppBarMessage(10, &mut d); // ABM_SETSTATE requires hWnd
+}
+
+unsafe fn hide_tray_window(window: HWND) {
+    if !IsWindowVisible(window).as_bool() { return; }
+    let _ = ShowWindow(window, SW_HIDE);
+    if IsWindowVisible(window).as_bool() {
+        let _ = SetWindowPos(window, HWND::default(), 0, 0, 0, 0,
+            SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 /// Sembunyikan taskbar asli: nyalakan auto-hide (supaya ruang kerja dibebaskan) lalu sembunyikan jendelanya.
 /// Keadaan semula disimpan di `%APPDATA%\Featherpaper\taskbar-state.txt`.
 pub unsafe fn hide_taskbar() -> Result<(), String> {
     if !crate::dock_all_ready() { return Err("Menunggu Dock pada semua monitor siap".into()); }
-    let trays=tray_windows();
-    if trays.is_empty() { return Err("taskbar Explorer tidak ditemukan".into()); }
+    let primary = primary_tray().ok_or("Menunggu taskbar Explorer siap")?;
+    let trays = tray_windows();
+    if trays.is_empty() { return Err("Menunggu taskbar Explorer siap".into()); }
     let mut d = new_abd();
+    d.hWnd = primary;
     let state = SHAppBarMessage(4, &mut d) as u32; // ABM_GETSTATE
     let m = marker();
     if !m.exists() {
@@ -459,13 +480,15 @@ pub unsafe fn hide_taskbar() -> Result<(), String> {
         }
         std::fs::write(&m, state.to_string()).map_err(|e| e.to_string())?;
     }
-    d.lParam = LPARAM((state | 1) as isize); // ABS_AUTOHIDE
-    SHAppBarMessage(10, &mut d); // ABM_SETSTATE
-    for w in trays {
-        let _ = ShowWindow(w, SW_HIDE);
-        TRAY_HWND.store(w.0 as isize,Ordering::Relaxed);
-    }
+    if state & 1 == 0 { set_tray_state(primary, state | 1); } // ABS_AUTOHIDE
     HIDDEN_BY_US.store(true, Ordering::Relaxed);
+    for &w in &trays { hide_reopened_taskbar(w); }
+    // ShowWindow's return value means previous visibility, not success.
+    // Verify the actual HWND visibility instead of reporting success blindly.
+    if trays.iter().any(|&w| IsWindowVisible(w).as_bool() && !tray_temporarily_open(w)) {
+        restore_taskbar();
+        return Err("Taskbar Windows masih terlihat; Dock akan mencoba lagi".into());
+    }
     Ok(())
 }
 
@@ -477,14 +500,19 @@ pub unsafe fn restore_taskbar() {
         return;
     };
     let state: u32 = t.trim().parse().unwrap_or(2); // 2 = ABS_ALWAYSONTOP
-    let mut d = new_abd();
-    d.lParam = LPARAM(state as isize);
-    SHAppBarMessage(10, &mut d); // ABM_SETSTATE
+    // Disable the show-event hook's hiding behavior before restoring Explorer.
+    HIDDEN_BY_US.store(false, Ordering::Relaxed);
+    let Some(primary) = primary_tray() else { return; }; // retain recovery marker during Explorer restart
+    set_tray_state(primary, state);
     for w in tray_windows() {
+        let _ = RemovePropW(w, w!("FeatherpaperOpeningTray"));
         let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+        if !IsWindowVisible(w).as_bool() {
+            let _ = SetWindowPos(w, HWND::default(), 0, 0, 0, 0,
+                SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
     let _ = std::fs::remove_file(&m);
-    HIDDEN_BY_US.store(false, Ordering::Relaxed);
 }
 
 /// Daftarkan Dock sebagai AppBar di tepi bawah monitor supaya jendela yang di-maximize berhenti di atas Dock.
@@ -527,21 +555,23 @@ unsafe fn overflow_visible() -> bool {
         .is_ok_and(|window| IsWindowVisible(window).as_bool())
 }
 
+unsafe fn tray_temporarily_open(window: HWND) -> bool {
+    let requested = GetPropW(window, w!("FeatherpaperOpeningTray")).0 as u64;
+    if requested == 1 { return overflow_visible(); }
+    if requested > 1 {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        return (requested..requested.saturating_add(10)).contains(&now);
+    }
+    false
+}
+
 pub(crate) unsafe fn hide_reopened_taskbar(window: HWND) {
     if !HIDDEN_BY_US.load(Ordering::Relaxed) || !IsWindowVisible(window).as_bool()
         || !matches!(class_of(window).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
-    {
-        return;
-    }
-    let property = w!("FeatherpaperOpeningTray");
-    let requested = GetPropW(window, property).0 as u64;
-    if requested == 1 && overflow_visible() { return; }
-    if requested > 1 {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-        if (requested..requested.saturating_add(10)).contains(&now) { return; }
-    }
-    if requested != 0 { let _ = RemovePropW(window, property); }
-    let _ = ShowWindow(window, SW_HIDE);
+        || tray_temporarily_open(window)
+    { return; }
+    let _ = RemovePropW(window, w!("FeatherpaperOpeningTray"));
+    hide_tray_window(window);
 }
 
 /// Reapply after Explorer recreation; do not continually fight a visible native Start/quick panel.
@@ -554,10 +584,20 @@ pub unsafe fn tick(hwnd: HWND) {
         }
         return;
     }
-    if !HIDDEN_BY_US.load(Ordering::Relaxed) {return;}
+    if !HIDDEN_BY_US.load(Ordering::Relaxed) {
+        if marker().exists() { restore_taskbar(); }
+        return;
+    }
     if !crate::dock_all_ready() {
         cleanup(hwnd);crate::DOCK_FULL.store(false,Ordering::Relaxed);
         crate::post_widget_event("dock-shell-changed");return;
+    }
+    // Explorer can recreate its windows or reset its auto-hide state.
+    if let Some(primary) = primary_tray() {
+        let mut d = new_abd();
+        d.hWnd = primary;
+        let state = SHAppBarMessage(4, &mut d) as u32;
+        if state & 1 == 0 { set_tray_state(primary, state | 1); }
     }
     for window in tray_windows() { hide_reopened_taskbar(window); }
 }
@@ -870,13 +910,20 @@ pub unsafe fn call(hwnd: HWND, req: &Value) -> Result<Value, String> {
         "taskbar" => {
             let hide = req.get("hide").and_then(|v| v.as_bool()).unwrap_or(false);
             if hide {
-                if crate::dock_is_primary() {hide_taskbar()?;}
+                if crate::dock_is_primary() {
+                    if let Err(e) = hide_taskbar() {
+                        crate::DOCK_FULL.store(false, Ordering::Relaxed);
+                        reserve(hwnd, false, 0);
+                        if HIDDEN_BY_US.load(Ordering::Relaxed) { restore_taskbar(); }
+                        return Err(e);
+                    }
+                }
                 else if !marker().exists() {return Err("Menunggu taskbar utama disembunyikan".into());}
                 crate::DOCK_FULL.store(true, Ordering::Relaxed);
             } else {
                 crate::DOCK_FULL.store(false, Ordering::Relaxed);
-                if crate::dock_is_primary() {restore_taskbar();}
                 reserve(hwnd, false, 0);
+                if crate::dock_is_primary() {restore_taskbar();}
             }
             Ok(json!({}))
         }

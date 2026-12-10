@@ -176,7 +176,7 @@
     $("popup").style.left="calc(50% + "+offset+"px)";
     $("popup").style.bottom=(height+10+(auto?margin:0))+"px";
     if(previewing||!fp.hasHost){document.documentElement.style.setProperty("--dock-offset",margin+"px");$("popup").style.bottom=(height+10+margin)+"px";return Promise.resolve(true);}
-    var args={w:Math.round(frameW),h:Math.round(frameH),barW:Math.round(width),barH:height,popW:Math.round(pw),popH:Math.round(ph),popX:Math.round(offset),margin:auto?0:margin,barOffset:auto?margin:0,liquid:auto,strip:stripOnly&&!displayPanel,moving:dockMoving,popBlur:!!panel&&!$("popup").classList.contains("panel-pending")&&!$("popup").getAnimations().some(function(a){return a.playState==="running";}),blur:fp.blurOn&&!dockMoving&&!hiddenDock&&!exitingDock,popRadius:Math.round(parseFloat(getComputedStyle($("popup")).borderTopLeftRadius)||22)};
+    var args={w:Math.round(frameW),h:Math.round(frameH),barW:Math.round(width),barH:height,popW:Math.round(pw),popH:Math.round(ph),popX:Math.round(offset),margin:auto?0:margin,barOffset:auto?margin:0,liquid:auto,strip:stripOnly&&!displayPanel,moving:dockMoving,popBlur:fp.blurOn&&!!displayPanel,blur:fp.blurOn&&!dockMoving&&!hiddenDock&&!exitingDock,popRadius:Math.round(parseFloat(getComputedStyle($("popup")).borderTopLeftRadius)||22)};
     var key=JSON.stringify(args);if(key===lastFrame)return frameQueue;lastFrame=key;
     frameQueue=frameQueue.catch(function(){}).then(function(){return fp.call("dockframe",args);}).then(function(){return true;}).catch(function(e){lastFrame="";toast("Gagal menata dock: "+e.message);return false;});
     return frameQueue;
@@ -1275,7 +1275,7 @@
   if(data&&data.event==="widget-close"){closeDock(true);return;}if(data&&data.event==="dock-outside"){if(trayContext!==panel&&!dropActive)closePanel();return;}if(data&&data.event==="dock-shell-changed"){shellSig="";lastFrame="";layout().then(applyShell);return;}if(data&&data.event==="dock-monitor-changed"){fp.call("docklimits").then(function(v){limits=v;lastFrame="";layout();});return;}if(data&&data.event==="feather-start"){if(panel&&$("popTitle").textContent==="Mulai")closePanel();else launcher(false);}}); } catch (_) {}
   fp.bind();
   setInterval(clock,1000);
-  if(!previewing&&fp.hasHost)setInterval(function(){if(!shellSig&&!panel)applyShell();},5000);
+  if(!previewing&&fp.hasHost)setInterval(function(){if(!shellSig&&!exitingDock)applyShell();},1800);
   if (previewing || !fp.hasHost) {
     previewing=true;limits={w:Math.max(420,window.innerWidth),h:Math.max(520,window.innerHeight)};
     if(!fp.preview)document.documentElement.classList.add("dock-demo");
