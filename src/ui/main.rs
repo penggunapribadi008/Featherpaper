@@ -3242,7 +3242,7 @@ impl App {
             });
             group(ui, "Widget", |ui| {
                 let mut blur = !cfg.glass_no_blur;
-                if setting_row(ui, "Blur pada widget kaca", "Blur rounded pada widget Windows 10 (1809+) dan Windows 11. Dock tetap tanpa blur. Jika compositor tidak mendukung, gunakan tint transparan. Berlaku saat widget dijalankan ulang.", &mut blur, true) {
+                if setting_row(ui, "Blur pada widget kaca", "Efek kaca blur visual dari wallpaper statis atau thumbnail video, dipotong mengikuti panel. Dock tanpa blur. Berlaku saat widget dijalankan ulang.", &mut blur, true) {
                     cfg.glass_no_blur = !blur;
                     changed = true;
                 }

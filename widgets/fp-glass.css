@@ -95,3 +95,28 @@ html.fp-liquid .wrap:not(.collapsed) { border-radius:22px; background-clip:paddi
 .fp-position-lock:hover,.fp-position-lock:focus-visible,.fp-position-lock[aria-pressed="true"] { opacity:1; }
 .fp-position-lock[aria-pressed="true"] { color:var(--accent); background:var(--chip); }
 body.locked #drag { cursor:default; }
+
+/* 1.2.6: wallpaper-derived frosted material, painted by the rounded panel itself.
+   The opaque image eliminates unblurred desktop bleed-through. No pseudo-element,
+   no backdrop-filter, no native composition target, no extra window. */
+html.fp-frosted {
+  --fp-frost-rgb: 21,23,39;
+  --fp-frost-base: radial-gradient(ellipse at 12% 14%, #8495ac 0%, #61718e 27%, #424f70 52%, #29354e 80%, #242e43 100%);
+  --fp-frost-tint: var(--a);
+}
+html.fp-frosted.fp-liquid { --fp-frost-rgb: var(--bg-glass-rgb); }
+html.fp-frosted.fp-liquid[data-theme="light"] { --fp-frost-base: radial-gradient(ellipse at 12% 14%,#e2edf7,#b6c7db 42%,#d2dbe9 75%,#a5b5ce); }
+@media(prefers-color-scheme:light) { html.fp-frosted.fp-liquid[data-theme="auto"] { --fp-frost-base:radial-gradient(ellipse at 12% 14%,#e2edf7,#b6c7db 42%,#d2dbe9 75%,#a5b5ce); } }
+html.fp-frosted .wrap:not(.collapsed),
+html.fp-frosted .wrap.collapsed.mini-glass {
+  background-image: linear-gradient(165deg, rgba(var(--fp-frost-rgb),min(1,calc(var(--fp-frost-tint) + .10))),rgba(var(--fp-frost-rgb),var(--fp-frost-tint))),var(--fp-frost-image,var(--fp-frost-base)) !important;
+  background-size: 100% 100%,var(--fp-frost-size,100% 100%) !important;
+  background-position: 0 0,var(--fp-frost-position,center) !important;
+  background-repeat: no-repeat !important;
+  background-color: rgb(var(--fp-frost-rgb)) !important;
+  background-clip: border-box !important;
+  backdrop-filter: none !important;
+  overflow: hidden;
+}
+/* Custom mini tile without glass stays transparent. */
+html.fp-frosted .wrap.collapsed:not(.mini-glass) { background:transparent; }

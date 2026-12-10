@@ -14,7 +14,7 @@
 // - Data widget (localStorage) disimpan di %APPDATA%\Featherpaper\widgets\webview-data (dipakai bersama
 //   semua widget, jadi proses browser WebView2 ikut dibagi dan RAM tidak berlipat).
 // - Widget kaca: halaman yang memasang <meta name="fp-glass" content="1"> mendapat jendela transparan
-//   (latar WebView2 bening + blur-behind Windows). Sudut dibulatkan lewat region di Windows 10.
+//   (latar WebView2 bening + material frosted CSS). Sudut luar dibulatkan lewat CSS dan region.
 // - Saat jendela widget tertutup jendela fullscreen/borderless di monitornya, render widget dimatikan
 //   (SetIsVisible(false)). Widget bertema waktu mengirim pesan alarm|... supaya bunyi dan notifikasi
 //   tetap muncul dari proses ini walau halamannya sedang diredam.
@@ -51,7 +51,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, GetAsyncKeySta
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod bridge;
-mod backdrop;
+mod frosted;
 #[cfg(feature = "dock")]
 mod icons;
 #[cfg(feature = "taskbar")]
@@ -89,7 +89,6 @@ static DOCK_MON_RECT: Mutex<Option<(i32,i32,i32,i32)>> = Mutex::new(None);
 static DOCK_GAP: Mutex<Option<RECT>> = Mutex::new(None);
 static DOCK_IN_GAP: AtomicBool = AtomicBool::new(false);
 static DOCK_MANAGER_OPEN: AtomicBool = AtomicBool::new(false);
-static WIDGET_BLUR: AtomicBool = AtomicBool::new(false);
 static POSITION_LOCKED: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static DOCK_REGION: Cell<Option<[i32; 13]>> = const { Cell::new(None) };
@@ -234,45 +233,9 @@ unsafe fn dll_proc(dll: &str, name: &[u8]) -> Option<unsafe extern "system" fn()
     GetProcAddress(module, windows::core::PCSTR(name.as_ptr()))
 }
 
-#[repr(C)]
-struct OsVersionInfo {
-    size: u32,
-    major: u32,
-    minor: u32,
-    build: u32,
-    platform: u32,
-    csd: [u16; 128],
-}
-
-type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfo) -> i32;
 type SetCompositionAttrFn = unsafe extern "system" fn(HWND, *mut CompositionAttrData) -> BOOL;
 
-/// Nomor build Windows (Windows 11 = 22000 ke atas). 0 kalau gagal dibaca.
-fn windows_build() -> u32 {
-    unsafe {
-        let mut v = OsVersionInfo {
-            size: std::mem::size_of::<OsVersionInfo>() as u32,
-            major: 0,
-            minor: 0,
-            build: 0,
-            platform: 0,
-            csd: [0; 128],
-        };
-        match dll_proc("ntdll.dll", b"RtlGetVersion\0") {
-            Some(addr) => {
-                let f: RtlGetVersionFn = std::mem::transmute(addr);
-                if f(&mut v) == 0 {
-                    v.build
-                } else {
-                    0
-                }
-            }
-            None => 0,
-        }
-    }
-}
-
-/// Configure the HWND sampling support or transparent tint only. States 3/4
+/// Configure transparent tint only. States 3/4
 /// are intentionally not used: they blur the entire rectangular HWND.
 unsafe fn set_accent_state(hwnd: HWND, state: u32, color: u32) -> bool {
     let Some(addr) = dll_proc("user32.dll", b"SetWindowCompositionAttribute\0") else { return false; };
@@ -280,15 +243,6 @@ unsafe fn set_accent_state(hwnd: HWND, state: u32, color: u32) -> bool {
     let mut accent = AccentPolicy { state, flags: 0, color, anim: 0 };
     let mut data = CompositionAttrData { attr: 19, data: (&mut accent as *mut AccentPolicy).cast(), size: std::mem::size_of::<AccentPolicy>() };
     f(hwnd, &mut data).as_bool()
-}
-
-unsafe fn refresh_widget_backdrop(hwnd: HWND) {
-    let mut rect = RECT::default();
-    let shape = if WIDGET_BLUR.load(Ordering::Relaxed) && BLUR_ALLOWED.load(Ordering::Relaxed) && GetClientRect(hwnd,&mut rect).is_ok() {
-        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-        Some(backdrop::Shape {rect, radius:(ROUND_R.load(Ordering::Relaxed) as f32 * scale).round() as i32})
-    } else { None };
-    backdrop::set(hwnd,[shape,None]);
 }
 
 /// Clip every standalone glass widget (including liquid widgets) to the CSS
@@ -912,14 +866,7 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
             _ => 0,
         };
         let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
-        let glass_resize = !is_dock() && BLUR_ALLOWED.load(Ordering::Relaxed) && ROUND_R.load(Ordering::Relaxed) > 0;
-        if glass_resize { backdrop::pause(hwnd); }
         let resized = place_window(hwnd, w, h, mode, margin);
-        if glass_resize {
-            apply_round_region(hwnd);
-            refresh_widget_backdrop(hwnd);
-            backdrop::resume(hwnd);
-        }
         resized.map(|_| {
             if NAME.get().is_some_and(|name| name.split('~').next() == Some("rak-mini")) {
                 if mode == 3 {
@@ -933,13 +880,13 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
         })
     } else if matches!(op.as_str(), "docklimits" | "dockframe") && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         if op == "docklimits" { dock_limits(hwnd) } else { dock_frame(hwnd,&req) }
-    } else if op == "blur" {
-        // {"on": true/false}: hanya berlaku kalau blur memang diizinkan untuk widget ini.
-        let on = req.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+    } else if op == "frosted" {
+        // Read only the configured wallpaper or its existing thumbnail. No arbitrary path from JS.
         if BLUR_ALLOWED.load(Ordering::Relaxed) && !is_dock() {
-            WIDGET_BLUR.store(on,Ordering::Relaxed);
-            refresh_widget_backdrop(hwnd);
-        }
+            Ok(frosted::material(hwnd))
+        } else { Ok(serde_json::json!({})) }
+    } else if op == "blur" {
+        // Legacy mini-rack bridge: visibility is now handled by CSS classes.
         Ok(serde_json::json!({}))
     } else if op == "menu" && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         Ok(show_menu(hwnd, &req))
@@ -1078,14 +1025,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             });
             apply_round_region(hwnd);
-            if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 {
-                refresh_widget_backdrop(hwnd);
-            }
             LRESULT(0)
         }
 
         WM_DPICHANGED if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 => {
-            // Keep the native brush radius synchronized with the CSS radius
+            // Keep the outer window region synchronized with the CSS radius
             // after moving between monitors with different DPI scales.
             if lparam.0 != 0 {
                 let suggested = &*(lparam.0 as *const RECT);
@@ -1094,7 +1038,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     SWP_NOZORDER | SWP_NOACTIVATE);
             }
             apply_round_region(hwnd);
-            refresh_widget_backdrop(hwnd);
+            if BLUR_ALLOWED.load(Ordering::Relaxed) { let _ = post_widget_event("frosted-position"); }
             LRESULT(0)
         }
 
@@ -1190,17 +1134,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
-        WM_ENTERSIZEMOVE => {
-            if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 { backdrop::pause(hwnd); }
-            LRESULT(0)
-        }
         WM_EXITSIZEMOVE => {
             if !is_dock() && ROUND_R.load(Ordering::Relaxed) > 0 {
                 apply_round_region(hwnd);
-                refresh_widget_backdrop(hwnd);
-                backdrop::resume(hwnd);
             }
             save_pos(hwnd);
+            if BLUR_ALLOWED.load(Ordering::Relaxed) { let _ = post_widget_event("frosted-position"); }
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -1218,7 +1157,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_DESTROY => {
-            backdrop::close();
             if PARENT.load(Ordering::Relaxed) == 0 && !PREVIEW.load(Ordering::Relaxed) {
                 if dock_is_primary() {for i in 1..dock_monitors().len() {if let Some(w)=dock_window(i){let _=PostMessageW(w,WM_CLOSE,WPARAM(0),LPARAM(0));}}}
                 save_pos(hwnd);
@@ -1361,9 +1299,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let liquid_surface = base_name == "dock" || meta_content(&html_text, "fp-surface").as_deref() == Some("liquid");
-    // Rounded host-backdrop geometry needs Windows 10 1809+.
-    // Dock stays tint-only; other glass widgets use the GPU-clipped backdrop.
-    let blur = glass && base_name != "dock" && windows_build() >= 17763 && blur_enabled();
+    // CSS frosted material; Dock always stays tint-only.
+    let blur = glass && !is_dock() && blur_enabled();
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1511,12 +1448,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if base_name != "dock" {
                     ROUND_R.store(if liquid_surface || base_name == "dock-manager" { 22 } else { 20 }, Ordering::Relaxed);
                     apply_round_region(hwnd);
-                    let ready = blur && backdrop::initialize(hwnd);
-                    BLUR_ALLOWED.store(ready, Ordering::Relaxed);
-                    if ready && base_name != "rak-mini" {
-                        WIDGET_BLUR.store(true,Ordering::Relaxed);
-                        refresh_widget_backdrop(hwnd);
-                    }
                 }
             }
             hwnd
@@ -1598,7 +1529,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 40, G: 46, B: 70 });
             }
         } else if glass {
-            // Widget kaca: latar WebView2 bening supaya blur jendela terlihat.
+            // Widget kaca: WebView2 bening agar sudut CSS tetap transparan.
             if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
                 let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 });
             }
@@ -1618,11 +1549,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else if text == "lock|1" || text == "lock|0" {
                             POSITION_LOCKED.store(text == "lock|1", Ordering::Relaxed);
                         } else if text == "drag" && !POSITION_LOCKED.load(Ordering::Relaxed) {
-                            let glass_drag = !is_dock() && BLUR_ALLOWED.load(Ordering::Relaxed) && ROUND_R.load(Ordering::Relaxed) > 0;
-                            if glass_drag { backdrop::pause(hwnd); }
                             let _ = ReleaseCapture();
                             SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
-                            if glass_drag { backdrop::resume(hwnd); }
                         } else if matches!(text.as_str(), "close" | "close-animated") {
                             if text == "close" {
                                 write_closed_marker();

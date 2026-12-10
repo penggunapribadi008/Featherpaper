@@ -1,11 +1,12 @@
 /* Pembantu bersama untuk widget kaca Featherpaper. Memasang objek global `fp`:
      fp.post(pesan)        kirim pesan ke program widget ("drag", "close", "alarm|...")
-     fp.blurOn             true kalau efek blur Windows aktif (dari ?blur=1 di alamat halaman)
+     fp.blurOn             true kalau material frosted aktif (dari ?blur=1 di alamat halaman)
      fp.setTint(persen)    atur kegelapan kaca 10..90
      fp.bind({onClose})    pasang geser lewat elemen #drag dan tombol #close */
 (function () {
   var q = new URLSearchParams(location.search);
-  var blurOn = q.get("blur") !== "0";
+  var isDock = /(?:^|\/)dock\.html$/i.test(location.pathname);
+  var blurOn = !isDock && q.get("blur") !== "0";
   var liquid = document.querySelector('meta[name="fp-surface"][content="liquid"]') !== null;
   if (liquid) {
     document.documentElement.classList.add("fp-liquid");
@@ -14,7 +15,7 @@
   // Mode pratinjau (?preview=1): dipakai kartu di tab Widget. Halaman hanya TAMPIL: tidak boleh menulis
   // penyimpanan, tidak mengirim pesan ke program widget, dan memakai data contoh untuk Rak dan Journal.
   var preview = q.get("preview") === "1";
-  if (blurOn && !preview && window.chrome && window.chrome.webview) document.documentElement.classList.add("fp-native-glass");
+  if (blurOn) document.documentElement.classList.add("fp-frosted");
   if (preview) {
     document.documentElement.classList.add("fp-preview");
     try {
@@ -106,6 +107,33 @@
       }, timeoutMs || 20000);
     });
   };
+  // A pre-blurred wallpaper is an ordinary background image, never an overlay.
+  // The host sends it once per completed move/resize, not while dragging.
+  if (blurOn && !preview && fp.hasHost) {
+    var frostSeq = 0, frostTimer;
+    function refreshFrost() {
+      var seq = ++frostSeq;
+      fp.call("frosted", {}, null, 5000).then(function(m) {
+        if (seq !== frostSeq) return;
+        var st = document.documentElement.style;
+        if (m && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.image || "") &&
+            [m.w,m.h,m.x,m.y].every(Number.isFinite) && m.w > 0 && m.h > 0) {
+          st.setProperty("--fp-frost-image", 'url("' + m.image + '")');
+          st.setProperty("--fp-frost-size", m.w + "px " + m.h + "px");
+          st.setProperty("--fp-frost-position", m.x + "px " + m.y + "px");
+        } else {
+          ["--fp-frost-image","--fp-frost-size","--fp-frost-position"].forEach(function(k){st.removeProperty(k);});
+        }
+      }).catch(function(){});
+    }
+    function queueFrost() { clearTimeout(frostTimer); frostTimer=setTimeout(refreshFrost,140); }
+    window.chrome.webview.addEventListener("message",function(e){
+      var m=e.data; if(typeof m==="string") {try{m=JSON.parse(m);}catch(_){return;}}
+      if(m && m.event==="frosted-position") queueFrost();
+    });
+    window.addEventListener("resize",queueFrost);
+    refreshFrost();
+  }
   if (liquid && !preview && fp.hasHost) {
     fp.call("read", {path:"Dock/dock.json"}).then(function(result) {
       var settings = JSON.parse(result.text || "{}").cfg;
