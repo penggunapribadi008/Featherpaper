@@ -80,7 +80,7 @@ html.fp-liquid .wrap:not(.collapsed) {
   background: linear-gradient(175deg,
     rgba(var(--bg-glass-elevated-rgb), min(1, calc(var(--a) + .1))),
     rgba(var(--bg-glass-rgb), var(--a)));
-  backdrop-filter: blur(var(--blur-intensity)) saturate(190%) contrast(105%);
+  backdrop-filter: none;
   box-shadow: inset 0 0 0 1px var(--line), inset 0 1px .5px var(--specular-top);
 }
 html.fp-liquid .row { border-bottom-color: var(--line); }

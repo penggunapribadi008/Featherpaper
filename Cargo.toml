@@ -21,7 +21,7 @@ path = "src/widget/main.rs"
 required-features = ["widgets"]
 
 [features]
-widgets = ["dep:webview2-com"]
+widgets = ["dep:webview2-com","dep:windows-core"]
 # Dock: ikon asli dari shell Windows. Terpisah supaya kalau gagal dikompilasi, widget lain tetap terbuild.
 dock = ["widgets"]
 # Taskbar: Dock menampilkan app yang sedang terbuka dan bisa menggantikan taskbar Windows. Terpisah supaya kalau gagal
@@ -45,6 +45,13 @@ winreg = "0.52"
 version = "0.58"
 features = [
     "Foundation_Collections",
+    "Foundation_Numerics",
+    "Graphics_Effects",
+    "System",
+    "UI_Composition_Desktop",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Devices_Radios",
     "UI_Notifications_Management",
     "ApplicationModel",
     "Win32_Foundation",

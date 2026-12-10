@@ -733,13 +733,33 @@ pub fn system_action(req: &Value) -> Result<Value,String> {
         "tray_list" => return if modern_tray() { open_native_tray() } else { list_legacy_tray() },
         "tray_click" => return click_legacy_tray(req),
         "account" => return Ok(json!({"name":std::env::var("USERNAME").unwrap_or_else(|_| "Akun Windows".into())})),
+        "tray_radios" | "tray_radio_set" => {
+            use windows::Devices::Radios::{Radio, RadioKind, RadioState, RadioAccessStatus};
+            let read_radios = || -> windows::core::Result<Value> {
+                let mut values=json!({});
+                for radio in Radio::GetRadiosAsync()?.get()? {
+                    let key=match radio.Kind()? {RadioKind::WiFi=>"wifi",RadioKind::Bluetooth=>"bt",_=>continue};
+                    let mut state=radio.State()?;
+                    if cmd=="tray_radio_set" && req["radio"].as_str()==Some(key) {
+                        let desired=if req["on"].as_bool()==Some(true){RadioState::On}else{RadioState::Off};
+                        if radio.SetStateAsync(desired)?.get()?!=RadioAccessStatus::Allowed {
+                            return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
+                        }
+                        state=desired;
+                    }
+                    values[key]=Value::Bool(state==RadioState::On || values[key]==true);
+                }
+                Ok(values)
+            };
+            return read_radios().map_err(|e|e.to_string());
+        }
         "battery_status" => {
             use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
             let mut status = SYSTEM_POWER_STATUS::default();
             unsafe { GetSystemPowerStatus(&mut status).map_err(|e| e.to_string())?; }
             let percent = (status.BatteryFlag & 128 == 0 && status.BatteryLifePercent <= 100)
                 .then_some(status.BatteryLifePercent);
-            return Ok(json!({"percent":percent,"plugged":status.ACLineStatus==1}));
+            return Ok(json!({"percent":percent,"present":status.BatteryFlag==255 || status.BatteryFlag & 128 == 0,"plugged":status.ACLineStatus==1}));
         }
         "taskmanager" => return system_spawn("taskmgr.exe", &[]),
         "devicemanager" => return system_spawn("mmc.exe", &["devmgmt.msc"]),

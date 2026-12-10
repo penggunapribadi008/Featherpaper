@@ -398,7 +398,7 @@ unsafe fn update_cover(hwnd: HWND) {
                 let _ = ctrl.SetIsVisible(visible);
             }
         });
-        backdrop::sync(hwnd);
+
     }
 }
 
@@ -575,7 +575,7 @@ unsafe fn dropped_paths(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<
 unsafe fn place_window(hwnd: HWND, w: i32, h: i32, mode: i32, margin: i32) {
     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
     let pw = (w.clamp(60, 3000) as f32 * scale) as i32;
-    let ph = (h.clamp(30, 1600) as f32 * scale) as i32;
+    let ph = (h.clamp(if is_dock(){8}else{30}, 1600) as f32 * scale) as i32;
     let mut r = RECT::default();
     if GetWindowRect(hwnd, &mut r).is_err() {
         return;
@@ -762,7 +762,8 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
     let n = |key: &str, max: i64| req.get(key).and_then(|v| v.as_i64()).unwrap_or(0).clamp(0,max) as i32;
     let w = n("w",3000); let h = n("h",1600); let bw = n("barW",3000).min(w); let bh = n("barH",200).min(h);
     let pw = n("popW",3000).min(w); let ph = n("popH",1400).min(h-bh);
-    if w < 60 || h < 30 || bw < 60 || bh < 30 { return Err("ukuran dock tidak valid".into()); }
+    let min_h=if req["strip"].as_bool()==Some(true) && req["liquid"].as_bool()==Some(true){8}else{30};
+    if w < 60 || h < min_h || bw < 60 || bh < min_h { return Err("ukuran dock tidak valid".into()); }
     place_window(hwnd,w,h,1,n("margin",60));
     // Alpha composition is configured at window creation; do not reset DWM on every click.
     let mut rc = RECT::default(); GetClientRect(hwnd,&mut rc).map_err(|e| e.to_string())?;
@@ -780,7 +781,7 @@ unsafe fn dock_frame(hwnd: HWND, req: &serde_json::Value) -> Result<serde_json::
             left, right: left + px(bw), top: bar_bottom, bottom: rc.bottom,
         });
     }
-    // The WebView region is for input and animation only. Blur lives in separate, small windows.
+    // Input and the composition visuals share these client-space bounds.
     let bar = if strip {
         CreateRectRgn((left-px(bw*17/100)).max(0),rc.bottom-px(8),(left+px(bw+bw*17/100)).min(rc.right)+1,rc.bottom+1)
     } else if liquid && moving {
@@ -862,14 +863,17 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
     #[cfg(feature = "taskbar")]
     if op == "system" && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         let cmd=req.get("cmd").and_then(|v|v.as_str()).unwrap_or("");
-        if matches!(cmd,"notification_list"|"notification_clear"|"tray_list"|"tray_prepare"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
+        if matches!(cmd,"tray_radios"|"tray_radio_set"|"notification_list"|"notification_clear"|"tray_list"|"tray_prepare"|"audio_list"|"audio_select"|"volume_set"|"wifi_scan"|"wifi_connect"|"wifi_disconnect"|"bluetooth_list"|"brightness_get"|"brightness_set") {
             if SYSTEM_BUSY.swap(true,Ordering::AcqRel) {
                 if let Some(wv)=sender {let reply=serde_json::json!({"id":id,"ok":false,"error":"Kontrol sistem sedang bekerja. Coba lagi."});let _=wv.PostWebMessageAsString(&HSTRING::from(reply.to_string()));}
                 return;
             }
             let raw=hwnd.0 as isize;
             std::thread::spawn(move || {
+                use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+                let apartment = unsafe {CoInitializeEx(None, COINIT_MULTITHREADED)}.is_ok();
                 let reply=match taskbar::system_action(&req) {Ok(v)=>serde_json::json!({"id":id,"ok":true,"data":v}),Err(e)=>serde_json::json!({"id":id,"ok":false,"error":e})};
+                if apartment {unsafe {CoUninitialize()};}
                 if let Ok(mut slot)=SYSTEM_REPLY.lock(){*slot=Some(reply);}
                 unsafe { let _=PostMessageW(HWND(raw as *mut core::ffi::c_void),WM_APP+0x32,WPARAM(0),LPARAM(0)); }
             });
@@ -1041,11 +1045,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
-        WM_WINDOWPOSCHANGED => {
-            let result = DefWindowProcW(hwnd,msg,wparam,lparam);
-            backdrop::sync(hwnd);
-            result
-        }
+
         // Mode wallpaper: ikuti jendela wall milik engine (tutup kalau engine sudah hilang, samakan ukuran,
         // dan matikan render saat wall disembunyikan engine karena tertutup jendela lain).
         WM_TIMER => {
@@ -1289,7 +1289,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let anchor_margin: i32 = meta_content(&html_text, "fp-margin").and_then(|t| t.trim().parse().ok()).unwrap_or(14);
     let liquid_surface = base_name == "dock" || meta_content(&html_text, "fp-surface").as_deref() == Some("liquid");
-    let blur = glass && blur_enabled();
+    let blur = glass && blur_enabled() && windows_build()>=22000;
     BLUR_ALLOWED.store(blur && !preview, Ordering::Relaxed);
     // Halaman kaca diberi tahu apakah blur aktif (?blur=1) supaya ia memilih tingkat tint yang pas.
     let mut query: Vec<String> = Vec::new();
@@ -1397,7 +1397,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             format!("FeatherpaperWidget-{name}")
         });
         let hwnd = CreateWindowExW(
-            if preview { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else { WS_EX_TOOLWINDOW },
+            if preview { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else if glass && windows_build()>=22000 { WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP } else { WS_EX_TOOLWINDOW },
             w!("FeatherpaperWidget"),
             &title,
             WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
@@ -1432,7 +1432,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             if glass && !preview {
-                apply_accent(hwnd, false);
+                if windows_build()<22000 {apply_accent(hwnd, false);}
                 if blur && !matches!(base_name.as_str(), "dock" | "rak-mini") {
                     WIDGET_BLUR.store(true,Ordering::Relaxed);
                     refresh_widget_backdrop(hwnd);
@@ -1638,5 +1638,31 @@ fn main() {
     if let Err(e) = run() {
         log_error(&e.to_string());
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod dock_frame_tests {
+    use super::*;
+
+    #[test]
+    fn window_bounds_follow_open_close_and_hide() {
+        unsafe {
+            let _ = NAME.set("dock".to_string());
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Dock frame test"),
+                WS_POPUP, 0, 0, 1, 1, None, None, GetModuleHandleW(None).unwrap(), None).unwrap();
+            let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+            for (width, height, popup, strip) in [(640,78,false,false),(790,628,true,false),
+                (640,78,false,false),(858,8,false,true)] {
+                dock_frame(hwnd,&serde_json::json!({"w":width,"h":height,"barW":640,"barH":78,
+                    "liquid":true,"strip":strip,"popW":if popup {790}else{0},
+                    "popH":if popup {540}else{0},"popRadius":22})).unwrap();
+                let mut rect=RECT::default();
+                GetWindowRect(hwnd,&mut rect).unwrap();
+                assert_eq!((rect.right-rect.left,rect.bottom-rect.top),
+                    ((width as f32*scale) as i32,(height as f32*scale) as i32));
+            }
+            DestroyWindow(hwnd).unwrap();
+        }
     }
 }

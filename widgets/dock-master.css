@@ -209,3 +209,13 @@ html.narrow-dock .dock-popup[data-kind="Mulai"] .start-categories { grid-templat
 .notif-card {padding:8px;border-bottom:1px solid var(--stroke);}
 .notif-card div {color:var(--sub);font-size:12px;}
 @media(max-width:620px){.launcher-columns{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:6px;}.launcher-right{padding-inline-start:6px;}}
+
+.radio-tile {position:relative;min-width:0;}
+.quick-system-grid .radio-tile .quick-tile {width:100%;}
+.radio-tile .quick-pictogram {padding-right:22px;}
+.radio-tile .radio-details {position:absolute;right:2px;top:6px;width:26px;height:32px;border-left:1px solid var(--stroke);border-radius:0 6px 6px 0;}
+.radio-details svg {width:13px;height:13px;transform:rotate(90deg);}
+.quick-tile[aria-pressed="true"] .quick-pictogram {color:var(--accent-text);background:var(--accent);}
+.radio-tile:has([aria-pressed="true"]) .radio-details {color:var(--accent-text);}
+.quick-sliders {display:grid;align-content:start;gap:3px;}
+.quick-footer {padding:9px 4px 0;}
