@@ -869,6 +869,8 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
             _ => 0,
         };
         let margin = req.get("margin").and_then(|v| v.as_i64()).unwrap_or(14) as i32;
+        let mut old_rect = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut old_rect);
         let resized = place_window(hwnd, w, h, mode, margin);
         resized.map(|_| {
             if NAME.get().is_some_and(|name| name.split('~').next() == Some("rak-mini")) {
@@ -879,7 +881,11 @@ unsafe fn handle_bridge(hwnd: HWND, sender: Option<&ICoreWebView2>, args: &ICore
                     let _ = SetTimer(hwnd,TIMER_MINI_OUTSIDE,50,None);
                 } else if mode == 4 { let _ = KillTimer(hwnd,TIMER_MINI_OUTSIDE); }
             }
-            serde_json::json!({})
+            let mut new_rect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut new_rect);
+            let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0;
+            serde_json::json!({"oldOffsetX": (old_rect.left - new_rect.left) as f64 / scale,
+                "oldOffsetY": (old_rect.top - new_rect.top) as f64 / scale})
         })
     } else if matches!(op.as_str(), "docklimits" | "dockframe") && is_dock() && bridge::ALLOW_LAUNCH.load(Ordering::Relaxed) {
         if op == "docklimits" { dock_limits(hwnd) } else { dock_frame(hwnd,&req) }

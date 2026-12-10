@@ -336,37 +336,58 @@
     return element.animate(entering?[hidden,visible]:[visible,hidden],
       {duration:duration, easing:"cubic-bezier(.42,0,.58,1)"}).finished.catch(function(){});
   }
+  var miniAnchor = {x:0,y:0};
+  function miniClip(w,h,x,y,tw,th) {
+    x = Math.max(0,Math.min(w-tw,x)); y = Math.max(0,Math.min(h-th,y));
+    return "inset("+y+"px "+Math.max(0,w-x-tw)+"px "+Math.max(0,h-y-th)+"px "+x+"px round 22px)";
+  }
   function switchMini(open) {
     if (MODE !== "mini" || changingSize || collapsed === !open) return;
-    var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s;
+    var wrap = $("wrap"), size = WINS[cfg.win] || WINS.s, anim = null;
     changingSize = true;
-    // Animate the closing content before resize; open only after a successful
-    // native resize. Never wait for blur or disable pointer input.
+    var duration = fpMotion.scaled(motionCfg, open ? 260 : 170);
+    var tw = tileSize(), th = tw;
+    var full = "inset(0px 0px 0px 0px round 22px)";
     return miniInit.catch(function(){}).then(function() {
-      return open ? undefined : animate(wrap,false,170);
+      if (open) {
+        var old = wrap.getBoundingClientRect();
+        tw = old.width || tw; th = old.height || th;
+        wrap.style.setProperty("--fp-old-w",tw+"px"); wrap.style.setProperty("--fp-old-h",th+"px");
+        wrap.classList.add("fp-mini-opening");
+      } else if (duration && wrap.animate) {
+        var small = miniClip(wrap.clientWidth,wrap.clientHeight,miniAnchor.x,miniAnchor.y,tw,th);
+        anim = wrap.animate([{clipPath:full},{clipPath:small}],{duration:duration,easing:"cubic-bezier(.4,0,.2,1)",fill:"forwards"});
+        return anim.finished.catch(function(){});
+      }
     }).then(function() {
       return open ? fp.call("resize", {w:size[0],h:size[1],place:"expand"}) : resizeTile();
-    }).then(function() {
+    }).then(function(result) {
       collapsed = !open;
       hideCtx();
-      if (!open) {
-        draft = null;
-        $("panel").classList.remove("show");
-      }
-      wrap.classList.remove("swap");
+      if (!open) { draft = null; $("panel").classList.remove("show"); }
+      wrap.classList.remove("swap","fp-mini-opening");
       wrap.classList.toggle("collapsed", collapsed);
       $("tile").removeAttribute("title");
-      if (open) { renderBoards(); render(); loadItems(); }
-      else renderTile();
-      // Blur is independent of whether opening succeeds. It cannot block or
-      // undo the resize, even if the compositor is unsupported.
+      if (anim) { anim.cancel(); anim = null; }
+      if (open) {
+        miniAnchor = {x:Number(result && result.oldOffsetX)||0,y:Number(result && result.oldOffsetY)||0};
+        renderBoards(); render(); loadItems();
+        if (duration && wrap.animate) {
+          var small = miniClip(size[0],size[1],miniAnchor.x,miniAnchor.y,tw,th);
+          anim = wrap.animate([{clipPath:small},{clipPath:full}],{duration:duration,easing:"cubic-bezier(.2,.7,.2,1)",fill:"both"});
+        }
+      } else renderTile();
       if (fp.blurOn) fp.call("blur", {on:open || cfg.mini.kind !== "custom"}).catch(function(e){console.warn("Glass:",e);});
-      return animate(wrap,true,open ? 260 : 170);
+      if (anim) return anim.finished.catch(function(){});
     }).catch(function(e) {
       console.error("Rak mini resize:", e);
       if (collapsed) { $("tile").title = "Gagal membuka rak: " + e.message; pulse(false); }
       else toast("Gagal mengubah ukuran rak: " + e.message);
-    }).finally(function() { changingSize = false; });
+    }).finally(function() {
+      if (anim) anim.cancel();
+      wrap.classList.remove("fp-mini-opening");
+      changingSize = false;
+    });
   }
   function expand() { switchMini(true); }
   function collapse() { switchMini(false); }

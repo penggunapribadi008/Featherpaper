@@ -60,7 +60,7 @@
 .timg .gl svg { width: 60%; height: 60%; fill: none; stroke: var(--fg); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .ctile { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 5px; cursor: pointer; padding: 6px; }
 .wrap.collapsed .ctile { display: flex; }
-.wrap.collapsed > :not(.ctile):not(.toast):not(.modal) { display: none !important; }
+.wrap.collapsed > :not(.ctile):not(.toast):not(.modal):not(.fp-live-video-layer) { display: none !important; }
 .ctile .timg { width: var(--timg, 54px); height: var(--timg, 54px); }
 .ctile .tname { font-size: 11px; color: var(--fg); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wrap.collapsed.drag { border-color: var(--accent); background: rgba(255,255,255,.2); }
@@ -117,3 +117,6 @@ body.locked .lockc,.lockc:hover,.lockc:focus-visible { background:var(--panel); 
 body.locked .lockbtn,body.locked .lockc { opacity:0; pointer-events:none; }
 body.locked #drag:hover .lockbtn,body.locked #tile:hover .lockc,
 body.locked .lockbtn:focus-visible,body.locked .lockc:focus-visible { opacity:1; pointer-events:auto; }
+
+/* Keep old tile dimensions while the host enlarges; no full-panel fade to zero. */
+.wrap.fp-mini-opening { width:var(--fp-old-w); height:var(--fp-old-h); }
